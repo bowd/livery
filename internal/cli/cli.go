@@ -36,8 +36,11 @@ func Run(args []string) int {
 	cmd := args[0]
 	rest := args[1:]
 
-	// Direct harness launch: `liv <claude|codex|opencode|agy> <profile> [args...]`
-	// Zero flag parsing after <profile>: every trailing argument is passed verbatim!
+	// Direct harness launch: `liv <claude|codex|opencode|openclaw|agy> <profile> [args...]`
+	// Accept `antigravity` as an alias for `agy`. Zero flag parsing after <profile>: every trailing argument is passed verbatim!
+	if cmd == "antigravity" {
+		cmd = "agy"
+	}
 	if _, isHarness := launcher.Drivers[cmd]; isHarness {
 		return cmdHarnessLaunch(cmd, rest)
 	}

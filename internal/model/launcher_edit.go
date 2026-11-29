@@ -62,9 +62,20 @@ func LauncherBlueprints() []LauncherBlueprint {
 			Harness: "openclaw", AuthMode: "profile", Mode: "shadow",
 		},
 		{
-			ID: "agy-oauth", Title: "Antigravity · OAuth",
-			Description: "Antigravity CLI profile with isolated GEMINI_HOME",
+			ID: "agy-default", Title: "Antigravity · Default",
+			Description: "Native Antigravity CLI (agy) OAuth session sharing ~/.gemini skills & MCPs",
+			Harness: "agy", AuthMode: "oauth", Mode: "direct",
+		},
+		{
+			ID: "agy-oauth", Title: "Antigravity · OAuth (Isolated)",
+			Description: "Second simultaneous Antigravity Google account with isolated GEMINI_HOME",
 			Harness: "agy", AuthMode: "oauth", Mode: "shadow",
+		},
+		{
+			ID: "agy-api", Title: "Antigravity · Gemini API key",
+			Description: "Antigravity CLI via Gemini API key from Livery secret store",
+			Harness: "agy", AuthMode: "api", Mode: "direct",
+			SecretHint: "store:gemini-api-key",
 		},
 	}
 }

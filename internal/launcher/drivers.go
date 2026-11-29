@@ -1014,7 +1014,7 @@ func (d *agyDriver) BuildPlan(spec map[string]any, userArgs []string, callerEnv 
 			return nil, err
 		}
 		if mode == "shadow" {
-			for _, sub := range []string{"config/skills", "antigravity-cli/skills"} {
+			for _, sub := range []string{"skills", "config/skills", "config/plugins", "antigravity-cli/skills", "settings.json"} {
 				src := filepath.Join(shared, filepath.FromSlash(sub))
 				if _, err := os.Stat(src); err == nil {
 					_ = ensureSymlink(filepath.Join(eff, filepath.FromSlash(sub)), src, false)
@@ -1084,8 +1084,19 @@ func (d *agyDriver) BuildPlan(spec map[string]any, userArgs []string, callerEnv 
 	}
 
 	extraArgs := append([]string(nil), strSliceVal(spec, "launch_args")...)
-	if mdl := strVal(cfg, "model", ""); mdl != "" {
+	if mdl := strVal(cfg, "model", ""); mdl != "" && !hasArg(userArgs, "--model") {
 		extraArgs = append(extraArgs, "--model", mdl)
+	}
+	if effLvl := strVal(cfg, "effort", ""); effLvl != "" && !hasArg(userArgs, "--effort") {
+		extraArgs = append(extraArgs, "--effort", effLvl)
+	}
+	if execMode := strVal(cfg, "exec_mode", ""); execMode != "" && !hasArg(userArgs, "--mode") {
+		extraArgs = append(extraArgs, "--mode", execMode)
+	}
+	if st := strings.TrimSpace(strVal(cfg, "settings", "")); st != "" && !hasArg(userArgs, "--settings") {
+		extraArgs = append(extraArgs, "--settings", st)
+	} else if authMode == "api" && boolVal(cfg, "auto_provider_settings", true) && !hasArg(userArgs, "--settings") && !hasArg(extraArgs, "--settings") {
+		extraArgs = append(extraArgs, "--settings", `{"modelProvider":"gemini"}`)
 	}
 
 	binName := strVal(spec, "binary", d.DefaultBinary())

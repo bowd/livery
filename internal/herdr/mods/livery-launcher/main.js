@@ -95,11 +95,19 @@ const HARNESS_MODES = {
   ],
   agy: [
     { id: "default", label: "Default", args: [] },
+    { id: "yolo", label: "Skip perms", args: ["--dangerously-skip-permissions"] },
+    { id: "auto", label: "Auto", args: ["--mode", "auto"] },
+    { id: "plan", label: "Plan", args: ["--mode", "plan"] },
     { id: "continue", label: "Continue", args: ["--continue"] },
+    { id: "resume", label: "Resume", args: ["--resume"] },
   ],
   antigravity: [
     { id: "default", label: "Default", args: [] },
+    { id: "yolo", label: "Skip perms", args: ["--dangerously-skip-permissions"] },
+    { id: "auto", label: "Auto", args: ["--mode", "auto"] },
+    { id: "plan", label: "Plan", args: ["--mode", "plan"] },
     { id: "continue", label: "Continue", args: ["--continue"] },
+    { id: "resume", label: "Resume", args: ["--resume"] },
   ],
   opencode: [
     { id: "default", label: "Default", args: [] },
@@ -624,8 +632,22 @@ export default class LiveryLauncher extends View {
       });
     }
 
-    // 3. Installed Herdr knownAgents on this machine (deduped against shims)
-    const allKnown = (data.agents ?? []).filter((a) => !alKeys.has(a.key) && !alKeys.has(a.run?.[0]));
+    // 3. Installed Herdr knownAgents on this machine (deduped against Livery profiles & shims)
+    const alCmdKeys = new Set();
+    for (const it of items) {
+      if (it.kind === "livery" && Array.isArray(it.argv) && it.argv.length) {
+        alCmdKeys.add(it.argv.join("\u0000"));
+        alCmdKeys.add(it.argv.filter((x) => x !== "--no-daemon").join("\u0000"));
+      }
+    }
+    const allKnown = (data.agents ?? []).filter((a) => {
+      if (alKeys.has(a.key) || alKeys.has(a.run?.[0])) return false;
+      if (Array.isArray(a.run) && a.run.length) {
+        const rk = a.run.filter((x) => x !== "--no-daemon").join("\u0000");
+        if (alCmdKeys.has(rk)) return false;
+      }
+      return true;
+    });
     const installedAgents = allKnown.filter((a) => a.installed);
     const uninstalledAgents = this.showUninstalled ? allKnown.filter((a) => !a.installed) : [];
     for (const a of [...installedAgents, ...uninstalledAgents]) {

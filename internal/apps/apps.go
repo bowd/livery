@@ -269,6 +269,9 @@ func SyncHerdrFromRepo(repo *model.Repo, programsFile, templatesDir string) (int
 			}
 		}
 		entry := map[string]any{"name": name, "icon": icon, "run": runCmd}
+		if sp.Harness == "agy" {
+			entry["tint"] = false
+		}
 		if hcfg != nil {
 			for _, k := range []string{"tint", "color", "tile"} {
 				if v, ok := hcfg[k]; ok {
@@ -329,7 +332,7 @@ func SyncHerdrFromRepo(repo *model.Repo, programsFile, templatesDir string) (int
 				continue
 			}
 			runCmd, name, icon, hcfg := herdrLauncherRunAndMeta(sp)
-			if al == sp.Harness {
+			if isBuiltinHerdrProgramKey(al, sp.Harness) {
 				// Field-by-field override on Herdr's built-in harness entry (preserves native display name, icon, match).
 				entry := map[string]any{}
 				if prev, ok := progs[al].(map[string]any); ok {
@@ -341,6 +344,9 @@ func SyncHerdrFromRepo(repo *model.Repo, programsFile, templatesDir string) (int
 				progs[al] = entry
 			} else {
 				entry := map[string]any{"name": name, "icon": icon, "run": runCmd}
+				if sp.Harness == "agy" {
+					entry["tint"] = false
+				}
 				if hcfg != nil {
 					for _, k := range []string{"tint", "color", "tile"} {
 						if v, ok := hcfg[k]; ok {
@@ -362,6 +368,16 @@ func SyncHerdrFromRepo(repo *model.Repo, programsFile, templatesDir string) (int
 	return count, nil
 }
 
+func isBuiltinHerdrProgramKey(key, harness string) bool {
+	if key == harness {
+		return true
+	}
+	if harness == "agy" && key == "antigravity" {
+		return true
+	}
+	return false
+}
+
 func defaultHerdrIcon(h string) string {
 	switch h {
 	case "claude":
@@ -370,7 +386,7 @@ func defaultHerdrIcon(h string) string {
 		return "icons/codex.svg"
 	case "opencode":
 		return "icons/opencode.svg"
-	case "agy":
+	case "agy", "antigravity":
 		return "icons/antigravity.svg"
 	default:
 		return "icons/agent.svg"

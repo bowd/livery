@@ -133,17 +133,30 @@ func TestHerdrDefaultLauncherOverrides(t *testing.T) {
 			"herdr":       map[string]any{"name": "Codex (ZAI)", "no_daemon": true},
 		},
 	}
-	repo.Profiles["base"].Launchers = append(repo.Profiles["base"].Launchers, "codex-zai")
+	repo.Launchers["agy-default"] = &model.LauncherSpec{
+		ID:      "agy-default",
+		Profile: "default",
+		Harness: "agy",
+		Raw: map[string]any{
+			"id":          "agy-default",
+			"harness":     "agy",
+			"description": "Antigravity",
+			"herdr":       map[string]any{"name": "Antigravity"},
+		},
+	}
+	repo.Profiles["base"].Launchers = append(repo.Profiles["base"].Launchers, "codex-zai", "agy-default")
 	for _, tgt := range repo.Targets {
 		tgt.SyncHerdrTemplates = true
 		tgt.HerdrTemplatesDir = "~/.config/herdr-core/templates"
 		tgt.HerdrDefaultLaunchers = map[string]string{
-			"claude": "claude-gateway",
-			"codex":  "codex-zai",
+			"claude":      "claude-gateway",
+			"codex":       "codex-zai",
+			"agy":         "agy-default",
+			"antigravity": "agy-default",
 		}
 	}
 
-	// 1. SyncHerdrFromRepo writes default claude/codex program overrides + claude.md/codex.md templates
+	// 1. SyncHerdrFromRepo writes default claude/codex/antigravity program overrides + templates
 	n, err := SyncHerdrFromRepo(repo, progFile, tplDir)
 	if err != nil || n == 0 {
 		t.Fatalf("SyncHerdrFromRepo: n=%d err=%v", n, err)
@@ -159,12 +172,21 @@ func TestHerdrDefaultLauncherOverrides(t *testing.T) {
 	if got := strings.Join(byKey["codex"].Run, " "); got != "liv codex zai --no-daemon" {
 		t.Fatalf("expected codex default override 'liv codex zai --no-daemon', got %q", got)
 	}
+	if got := strings.Join(byKey["antigravity"].Run, " "); got != "liv agy default" {
+		t.Fatalf("expected antigravity default override 'liv agy default', got %q", got)
+	}
+	if byKey["agy-default"].Tint == nil || *byKey["agy-default"].Tint != false {
+		t.Fatalf("expected agy-default tint=false, got %+v", byKey["agy-default"])
+	}
 	for _, wantTpl := range []struct {
 		file string
 		cmd  string
 	}{
 		{"claude.md", "command: liv claude gateway"},
 		{"codex.md", "command: liv codex zai --no-daemon"},
+		{"agy-default.md", "command: liv agy default"},
+		{"agy.md", "command: liv agy default"},
+		{"antigravity.md", "command: liv agy default"},
 	} {
 		b, err := os.ReadFile(filepath.Join(tplDir, wantTpl.file))
 		if err != nil {
