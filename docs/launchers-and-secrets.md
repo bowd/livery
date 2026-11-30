@@ -13,7 +13,9 @@ liv codex zai --full-auto
 liv agy studio
 ```
 
-When the first argument to `liv` is a registered harness (`claude`, `codex`, `opencode`, `openclaw`, `agy`), Livery resolves `launchers/<harness>-<profile>.toml`, materializes its home directory and secret helpers, scrubs conflicting caller environment variables (like stray `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in your shell), and replaces its own process via `syscall.Exec`.
+When the first argument to `liv` is a registered harness (`claude`, `codex`, `opencode`, `openclaw`, `agy` / `antigravity`), Livery resolves `launchers/<harness>-<profile>.toml`, materializes its home directory and secret helpers, scrubs conflicting caller environment variables (like stray `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in your shell), and replaces its own process via `syscall.Exec`.
+
+If the underlying harness CLI is not yet installed on `PATH`, `liv` **automatically installs it into `~/.local/bin`** on first launch (using the official upstream SHA-verified user-space installer) before exec'ing — or you can pre-install harnesses across your fleet via `install_harnesses = true` in `inventory.toml`, `liv install <agy|claude|codex|opencode|all>`, or `liv env bootstrap <target> --harnesses`.
 
 ---
 

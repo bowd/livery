@@ -104,6 +104,8 @@ func Run(args []string) int {
 		return cmdGroup(rest)
 	case "apps":
 		return cmdApps(rest)
+	case "install":
+		return cmdInstall(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "liv: unknown command %q (run `liv --help`)\n", cmd)
 		return 2
@@ -143,6 +145,7 @@ Fleet & repo control plane:
   liv secrets <status|sync|import-t3> cross-host secret parity & stdin sync
 
 Environments & Herdr mod:
+  liv install <harness...|all>        install harness CLIs (agy, claude, codex, opencode) locally or with --target/--all
   liv env <discover|probe|add|remove|bootstrap>
   liv herdr <status|install-mod|check-mod|checksum|export-mod|uninstall-mod>
   liv version
@@ -1329,10 +1332,11 @@ func cmdEnv(args []string) int {
 	case "bootstrap":
 		fs := flag.NewFlagSet("env bootstrap", flag.ContinueOnError)
 		withSS := fs.Bool("skillshare", false, "also install stock skillshare binary")
+		withHarnesses := fs.Bool("harnesses", false, "also install configured harness CLIs (claude, codex, agy, opencode)")
 		allFlag := fs.Bool("all", false, "bootstrap all remote targets")
 		repoFlag := fs.String("repo", "", "path to livery repo")
 		if err := fs.Parse(rest); err != nil || (!*allFlag && fs.NArg() != 1) {
-			fmt.Fprintln(os.Stderr, "usage: liv env bootstrap <target-id|--all> [--skillshare]")
+			fmt.Fprintln(os.Stderr, "usage: liv env bootstrap <target-id|--all> [--skillshare] [--harnesses]")
 			return 2
 		}
 		root, err := mustRepoRoot(*repoFlag)
@@ -1375,6 +1379,18 @@ func cmdEnv(args []string) int {
 					fmt.Printf("Installed skillshare %v on %s -> %v\n", ssRes["version"], t.ID, ssRes["bin"])
 				} else {
 					fmt.Fprintf(os.Stderr, "skillshare install failed on %s: %v\n", t.ID, ssRes["error"])
+					rc = 1
+				}
+			}
+			if *withHarnesses || t.InstallHarnesses {
+				hrs, herr := remote.EnsureHarnesses(t, fleet.TargetHarnesses(repo, t), false)
+				for _, hr := range hrs {
+					if hr.OK {
+						fmt.Printf("Harness %-8s [%s] on %s -> %s (%s)\n", hr.Harness, hr.Status, t.ID, hr.Bin, hr.Version)
+					}
+				}
+				if herr != nil {
+					fmt.Fprintf(os.Stderr, "harness install failed on %s: %v\n", t.ID, herr)
 					rc = 1
 				}
 			}
@@ -1505,6 +1521,111 @@ func cmdHerdr(args []string) int {
 		fmt.Fprintf(os.Stderr, "liv herdr: unknown subcommand %q\n", sub)
 		return 2
 	}
+}
+
+func cmdInstall(args []string) int {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	targetID := fs.String("target", "", "install on a specific target id from inventory.toml")
+	allTargets := fs.Bool("all", false, "install across all targets in inventory.toml")
+	force := fs.Bool("force", false, "reinstall even if binary is already present")
+	repoFlag := fs.String("repo", "", "path to livery repo")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	positional := fs.Args()
+	if len(positional) == 0 && !*allTargets && *targetID == "" {
+		fmt.Fprintln(os.Stderr, "usage: liv install [--target <id>|--all] [--force] <agy|claude|codex|opencode|openclaw|all...>")
+		return 2
+	}
+
+	expandNames := func(raw []string) ([]string, error) {
+		var out []string
+		for _, r := range raw {
+			if r == "all" {
+				out = append(out, "claude", "codex", "agy", "opencode")
+				continue
+			}
+			h := launcher.NormalizeHarnessName(r)
+			if !launcher.CanInstallHarness(h) {
+				return nil, fmt.Errorf("unsupported harness %q (supported: agy, claude, codex, opencode, openclaw, all)", r)
+			}
+			out = append(out, h)
+		}
+		return out, nil
+	}
+
+	// Local-only mode when neither --target nor --all is given
+	if !*allTargets && *targetID == "" {
+		harnesses, err := expandNames(positional)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv install:", err)
+			return 2
+		}
+		rc := 0
+		seen := map[string]bool{}
+		for _, h := range harnesses {
+			if seen[h] {
+				continue
+			}
+			seen[h] = true
+			res, ierr := launcher.InstallHarnessLocal(h, launcher.BinDir(), os.Stderr, *force)
+			if ierr != nil {
+				fmt.Fprintf(os.Stderr, "liv install %s: %v\n", h, ierr)
+				rc = 1
+				continue
+			}
+			fmt.Printf("%-10s [%-9s] %s (%s)\n", res.Harness, res.Status, res.Bin, res.Version)
+		}
+		return rc
+	}
+
+	root, err := mustRepoRoot(*repoFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv install:", err)
+		return 1
+	}
+	repo, err := model.LoadRepo(root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv install:", err)
+		return 1
+	}
+	var targets []*model.Target
+	if *allTargets {
+		targets = repo.Targets
+	} else {
+		targets, err = selectTargets(repo, *targetID)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv install:", err)
+			return 2
+		}
+	}
+	var explicit []string
+	if len(positional) > 0 {
+		explicit, err = expandNames(positional)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv install:", err)
+			return 2
+		}
+	}
+	rc := 0
+	for _, t := range targets {
+		list := explicit
+		if len(list) == 0 {
+			list = fleet.TargetHarnesses(repo, t)
+		}
+		fmt.Printf("== %s (%s)\n", t.ID, t.SSH)
+		hrs, herr := remote.EnsureHarnesses(t, list, *force)
+		for _, hr := range hrs {
+			if hr.OK {
+				fmt.Printf("  %-10s [%-9s] %s (%s)\n", hr.Harness, hr.Status, hr.Bin, hr.Version)
+			}
+		}
+		if herr != nil {
+			fmt.Fprintf(os.Stderr, "  ERROR: %v\n", herr)
+			rc = 1
+		}
+	}
+	return rc
 }
 
 func splitCSV(s string) []string {

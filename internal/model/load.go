@@ -345,6 +345,7 @@ func (r *Repo) loadInventory() error {
 			BinDir:                asString(tm, "bin_dir", asString(d, "bin_dir", "~/.local/bin")),
 			LauncherCLIAlias:      asString(tm, "launcher_cli_alias", asString(d, "launcher_cli_alias", "liv")),
 			InstallLauncherCLI:    asBool(tm, "install_launcher_cli", asBool(d, "install_launcher_cli", false)),
+			InstallHarnesses:      asBool(tm, "install_harnesses", asBool(d, "install_harnesses", false)),
 			EmitShims:             asBool(tm, "emit_shims", asBool(d, "emit_shims", false)),
 			SyncHerdrMod:          asBool(tm, "sync_herdr_mod", asBool(d, "sync_herdr_mod", false)),
 			SyncHerdrPrograms:     asBool(tm, "sync_herdr_programs", asBool(d, "sync_herdr_programs", false)),

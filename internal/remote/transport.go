@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bowd/livery/internal/launcher"
 	"github.com/bowd/livery/internal/model"
 )
 
@@ -786,4 +787,59 @@ func BootstrapLiv(repoRoot string, t *model.Target) (map[string]any, error) {
 		"bin":     "~/.local/bin/liv",
 		"version": verLine,
 	}, nil
+}
+
+// InstallHarness installs (or verifies) a harness CLI (`agy`, `claude`, `codex`, `opencode`, `openclaw`)
+// on a local or remote SSH target into t.BinDir (~/.local/bin by default).
+func InstallHarness(t *model.Target, harness string, force bool) (launcher.HarnessInstallResult, error) {
+	script, err := launcher.HarnessInstallScript(harness, t.BinDir, force)
+	if err != nil {
+		return launcher.HarnessInstallResult{Harness: harness, Error: err.Error()}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var cmd *exec.Cmd
+	if t.IsLocal() {
+		cmd = exec.CommandContext(ctx, "sh", "-s")
+		cmd.Env = sshEnv()
+	} else {
+		args := append(append([]string(nil), SSHOpts...), t.SSH, "sh -s")
+		cmd = exec.CommandContext(ctx, "ssh", args...)
+		cmd.Env = sshEnv()
+	}
+	cmd.Stdin = strings.NewReader(script)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := cleanSSHStderr(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return launcher.HarnessInstallResult{Harness: launcher.NormalizeHarnessName(harness), Error: msg}, fmt.Errorf("%s: install %s: %s", t.ID, harness, msg)
+	}
+	res := launcher.ParseHarnessInstallOutput(harness, stdout.String())
+	if !res.OK {
+		return res, fmt.Errorf("%s: install %s did not report OK", t.ID, harness)
+	}
+	return res, nil
+}
+
+// EnsureHarnesses ensures every requested harness CLI is installed on t, installing only missing ones (unless force==true).
+func EnsureHarnesses(t *model.Target, harnesses []string, force bool) ([]launcher.HarnessInstallResult, error) {
+	var results []launcher.HarnessInstallResult
+	seen := map[string]bool{}
+	for _, raw := range harnesses {
+		h := launcher.NormalizeHarnessName(raw)
+		if h == "" || seen[h] || !launcher.CanInstallHarness(h) {
+			continue
+		}
+		seen[h] = true
+		res, err := InstallHarness(t, h, force)
+		results = append(results, res)
+		if err != nil {
+			return results, err
+		}
+	}
+	return results, nil
 }

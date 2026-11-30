@@ -63,6 +63,7 @@ type Target struct {
 	BinDir             string
 	LauncherCLIAlias   string
 	InstallLauncherCLI bool
+	InstallHarnesses   bool
 	EmitShims          bool // default false in Livery (`liv <harness> <profile>` replaces per-profile shims)
 
 	// Optional Herdr & T3 Code integration

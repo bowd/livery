@@ -331,6 +331,16 @@ func ExecProfile(spec map[string]any, userArgs []string, store *secrets.Store) e
 	}
 	callerEnv := EnvMap()
 	plan, err := drv.BuildPlan(spec, userArgs, callerEnv, false)
+	if err != nil && IsBinaryNotFound(err) && AutoInstallEnabled(spec) {
+		binName := strVal(spec, "binary", drv.DefaultBinary())
+		if !strings.Contains(binName, "/") && !strings.HasPrefix(binName, "~") && CanInstallHarness(h) {
+			fmt.Fprintf(os.Stderr, "[livery] %q not found on PATH — auto-installing %s into %s...\n", binName, h, BinDir())
+			if _, ierr := InstallHarnessLocal(h, BinDir(), os.Stderr, false); ierr != nil {
+				return fmt.Errorf("%w (auto-install failed: %v)", err, ierr)
+			}
+			plan, err = drv.BuildPlan(spec, userArgs, callerEnv, false)
+		}
+	}
 	if err != nil {
 		return err
 	}

@@ -347,6 +347,8 @@ func ResolveBinary(binary string, callerEnv map[string]string) (string, error) {
 		BinDir(),
 		filepath.Join(home, ".local", "bin"),
 		filepath.Join(home, ".opencode", "bin"),
+		filepath.Join(home, ".claude", "local"),
+		filepath.Join(home, ".codex", "packages", "standalone", "current", "bin"),
 		filepath.Join(home, "bin"),
 		"/opt/homebrew/bin",
 		"/usr/local/bin",
@@ -360,6 +362,10 @@ func ResolveBinary(binary string, callerEnv map[string]string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("could not find %q on PATH (excluding livery shims)", binary)
+}
+
+func IsBinaryNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "on PATH (excluding livery shims)")
 }
 
 func TryResolveBinary(binary string, callerEnv map[string]string) string {

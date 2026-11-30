@@ -25,6 +25,7 @@ var AllowedTargetEditKeys = map[string]bool{
 	"skillshare_bin":          true,
 	"skillshare_root":         true,
 	"install_launcher_cli":    true,
+	"install_harnesses":       true,
 	"emit_shims":              true,
 	"sync_herdr_mod":          true,
 	"sync_herdr_programs":     true,
@@ -189,7 +190,7 @@ func validateTargetPatch(patch map[string]any) (map[string]any, error) {
 				return nil, Errf("%s must be a list", k)
 			}
 			clean[k] = list
-		case "skillshare_manage_mcp", "skillshare_manage_hooks", "install_launcher_cli", "emit_shims",
+		case "skillshare_manage_mcp", "skillshare_manage_hooks", "install_launcher_cli", "install_harnesses", "emit_shims",
 			"sync_herdr_mod", "sync_herdr_programs", "sync_herdr_templates", "sync_t3_providers":
 			b, ok := v.(bool)
 			if !ok {

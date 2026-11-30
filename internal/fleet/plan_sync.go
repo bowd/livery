@@ -459,8 +459,48 @@ func SyncTarget(repo *model.Repo, tp *TargetPlan, commit string) error {
 	// Commit outward-synced state inside the environment's own standalone skillshare git repo & tag `livery-base`
 	_, _ = remote.CommitEnvSkillshareBase(tp.Target, tp.Target.SkillshareRoot, commit)
 
+	// Ensure configured harness CLIs (claude, codex, agy, opencode, etc.) are installed when install_harnesses = true
+	if tp.Target.InstallHarnesses && tp.Target.Home == "" {
+		hResults, err := remote.EnsureHarnesses(tp.Target, TargetHarnesses(repo, tp.Target), false)
+		for _, hr := range hResults {
+			if hr.OK && hr.Status == "installed" {
+				fmt.Printf("  + harness %-8s %s (%s)\n", hr.Harness, hr.Bin, hr.Version)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+
 	// Update provenance/lock.toml atomically
 	return updateLockForTarget(repo, tp, commit, time.Now().UTC().Format(time.RFC3339))
+}
+
+// TargetHarnesses returns the sorted unique list of harnesses used by a target's providers and resolved launchers.
+func TargetHarnesses(repo *model.Repo, t *model.Target) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(h string) {
+		h = launcher.NormalizeHarnessName(h)
+		if h != "" && !seen[h] && launcher.CanInstallHarness(h) {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	for _, p := range t.Providers {
+		add(p)
+	}
+	if pids, err := repo.ExpandProfiles(t.Profiles); err == nil {
+		if lids, err := repo.ResolveLaunchers(t, pids); err == nil {
+			for _, lid := range lids {
+				if sp := repo.Launchers[lid]; sp != nil {
+					add(sp.Harness)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func updateLockForTarget(repo *model.Repo, tp *TargetPlan, commit, when string) error {
