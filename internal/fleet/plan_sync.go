@@ -67,7 +67,15 @@ func (tp *TargetPlan) HasWork() bool {
 	return len(tp.Actionable()) > 0 || tp.SkillshareNeedsSync
 }
 
+type PlanOptions struct {
+	Force bool
+}
+
 func PlanTarget(repo *model.Repo, t *model.Target) *TargetPlan {
+	return PlanTargetWithOptions(repo, t, PlanOptions{})
+}
+
+func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) *TargetPlan {
 	tp := &TargetPlan{Target: t}
 	rend, err := render.RenderTarget(repo, t)
 	if err != nil {
@@ -140,13 +148,17 @@ func PlanTarget(repo *model.Repo, t *model.Target) *TargetPlan {
 		wanted[it.Path] = true
 		wanted[normP] = true
 		live := livePaths[it.Path]
-		_, locked := lockMap[it.Path]
-		if !locked {
-			_, locked = normLock[normP]
+		var lockEntry *model.LockEntry
+		if le, ok := lockMap[it.Path]; ok {
+			leCopy := le
+			lockEntry = &leCopy
+		} else if le, ok := normLock[normP]; ok {
+			leCopy := le
+			lockEntry = &leCopy
 		}
-		sym, note, backup := diffItem(it, live, locked, tp.Home, t.Adopt)
+		sym, note, backup := diffItem(it, live, lockEntry, tp.Home, t.Adopt, opts.Force)
 		tp.Changes = append(tp.Changes, Change{
-			Sym: sym, Path: it.Path, Item: it, Kind: it.Kind, Role: it.Role, Note: note, Backup: backup,
+			Sym: sym, Path: it.Path, Item: it, Kind: it.Kind, Role: it.Role, Note: note, Backup: backup, Lock: lockEntry,
 		})
 	}
 
@@ -175,8 +187,20 @@ func PlanTarget(repo *model.Repo, t *model.Target) *TargetPlan {
 		if live.Type == "missing" {
 			continue
 		}
+		drifted := itemDriftedFromLock(le.Kind, le, live, tp.Home)
+		if drifted && !opts.Force {
+			tp.Changes = append(tp.Changes, Change{
+				Sym: "!", Path: p, Kind: le.Kind, Role: le.Role,
+				Note: "retired item modified on target since last sync (run liv pull or pass --force)", Backup: false, Lock: &le,
+			})
+			continue
+		}
+		note := "retired (was managed)"
+		if drifted && opts.Force {
+			note = "retired (modified on target; forced removal, will back up)"
+		}
 		tp.Changes = append(tp.Changes, Change{
-			Sym: "-", Path: p, Kind: le.Kind, Role: le.Role, Note: "retired (was managed)", Backup: true, Lock: &le,
+			Sym: "-", Path: p, Kind: le.Kind, Role: le.Role, Note: note, Backup: true, Lock: &le,
 		})
 	}
 
@@ -194,8 +218,120 @@ func PlanTarget(repo *model.Repo, t *model.Target) *TargetPlan {
 		tp.SkillshareNeedsSync, tp.SkillshareLines = SummarizeSkillshare(ssResp.Result)
 	}
 
+	// Inspect target's standalone skillshare git repo for un-pulled edits / remote branch commits
+	if sroot != "" {
+		if snap, gitErr := remote.InspectEnvSkillshareGit(t, sroot); gitErr == nil && snap != nil {
+			checkSkillshareGitPlan(tp, t, sroot, ov.LocalSkills, snap, opts.Force)
+		}
+	}
+
 	_, _ = render.WriteBuild(repo, t, rend.Items)
 	return tp
+}
+
+func checkSkillshareGitPlan(tp *TargetPlan, t *model.Target, sroot string, localSkills []string, snap *remote.EnvGitSnapshot, force bool) {
+	localSkillSet := map[string]bool{}
+	for _, ls := range localSkills {
+		localSkillSet[ls] = true
+	}
+	isIgnoredSkillshareRel := func(rel string) bool {
+		rel = strings.TrimPrefix(strings.TrimSpace(rel), "./")
+		if rel == "" || rel == ".gitignore" || rel == ".DS_Store" || strings.HasSuffix(rel, "/.DS_Store") {
+			return true
+		}
+		if strings.HasPrefix(rel, "skills/") {
+			rest := strings.TrimPrefix(rel, "skills/")
+			name, _, _ := strings.Cut(rest, "/")
+			if localSkillSet[name] {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Build set of paths already blocked by diffItem so we don't double-report a single modified file.
+	blockedPaths := map[string]bool{}
+	for _, c := range tp.Changes {
+		if c.Sym == "!" {
+			blockedPaths[collapseHome(c.Path, tp.Home)] = true
+		}
+	}
+	srootNorm := collapseHome(sroot, tp.Home)
+	coveredByBlocked := func(rel string) bool {
+		full := srootNorm + "/" + rel
+		if blockedPaths[full] {
+			return true
+		}
+		if strings.HasPrefix(rel, "skills/") {
+			rest := strings.TrimPrefix(rel, "skills/")
+			name, _, _ := strings.Cut(rest, "/")
+			if name != "" && blockedPaths[srootNorm+"/skills/"+name] {
+				return true
+			}
+		}
+		return false
+	}
+
+	if snap.HasGit && snap.HasBase && !force {
+		var reasons []string
+		wantBranch := t.SkillshareBranch()
+		if snap.RemoteAhead > 0 {
+			reasons = append(reasons, fmt.Sprintf("remote origin/%s is %d commit(s) ahead of livery-base", wantBranch, snap.RemoteAhead))
+		}
+		if snap.HeadAheadOfBase > 0 {
+			br := snap.Branch
+			if br == "" {
+				br = "HEAD"
+			}
+			reasons = append(reasons, fmt.Sprintf("branch %s has %d un-pulled local commit(s) ahead of livery-base", br, snap.HeadAheadOfBase))
+		}
+		var extraPaths []string
+		seenExtra := map[string]bool{}
+		addExtra := func(rel string) {
+			if isIgnoredSkillshareRel(rel) || coveredByBlocked(rel) || seenExtra[rel] {
+				return
+			}
+			seenExtra[rel] = true
+			extraPaths = append(extraPaths, rel)
+		}
+		for _, ln := range snap.DiffLines {
+			parts := strings.Fields(ln)
+			if len(parts) >= 2 {
+				addExtra(parts[len(parts)-1])
+			}
+		}
+		for _, u := range snap.Untracked {
+			addExtra(u)
+		}
+		if len(extraPaths) > 0 {
+			sort.Strings(extraPaths)
+			preview := strings.Join(extraPaths, ", ")
+			if len(extraPaths) > 3 {
+				preview = fmt.Sprintf("%s (+%d more)", strings.Join(extraPaths[:3], ", "), len(extraPaths)-3)
+			}
+			reasons = append(reasons, "un-pulled local skillshare changes: "+preview)
+		}
+		if len(reasons) > 0 {
+			tp.Changes = append(tp.Changes, Change{
+				Sym:  "!",
+				Path: sroot,
+				Kind: "dir",
+				Role: "skillshare-git",
+				Note: strings.Join(reasons, "; ") + " (run liv drift / liv pull or pass --force)",
+			})
+		}
+	}
+
+	if t.SkillshareGitRemote != "" {
+		wantBranch := t.SkillshareBranch()
+		wantUpstream := "origin/" + wantBranch
+		if snap.HasGit && snap.Branch == wantBranch && snap.Remote == t.SkillshareGitRemote && snap.Upstream == wantUpstream {
+			tp.SkillshareLines = append(tp.SkillshareLines, fmt.Sprintf("git branch: %s -> %s", snap.Branch, snap.Upstream))
+		} else {
+			tp.SkillshareNeedsSync = true
+			tp.SkillshareLines = append(tp.SkillshareLines, fmt.Sprintf("git branch: will configure %s -> %s", wantBranch, wantUpstream))
+		}
+	}
 }
 
 func isEntryKind(k string) bool {
@@ -217,7 +353,35 @@ func collapseHome(p, home string) string {
 	return p
 }
 
-func diffItem(it *render.Item, live remote.LiveEntry, locked bool, home string, adopt []string) (sym, note string, backup bool) {
+func expectedLiveType(kind string) string {
+	switch kind {
+	case "tree":
+		return "dir"
+	case "link":
+		return "link"
+	default:
+		return "file"
+	}
+}
+
+func itemDriftedFromLock(kind string, lockEntry model.LockEntry, live remote.LiveEntry, home string) bool {
+	if live.Type == "missing" {
+		return false
+	}
+	if live.Type != expectedLiveType(kind) {
+		return true
+	}
+	switch kind {
+	case "file", "tree":
+		return lockEntry.SHA256 != "" && live.SHA != lockEntry.SHA256
+	case "link":
+		return lockEntry.LinkTarget != "" && collapseHome(live.Target, home) != collapseHome(lockEntry.LinkTarget, home)
+	default:
+		return false
+	}
+}
+
+func diffItem(it *render.Item, live remote.LiveEntry, lockEntry *model.LockEntry, home string, adopt []string, force bool) (sym, note string, backup bool) {
 	if live.Type == "missing" {
 		return "+", "", false
 	}
@@ -240,13 +404,35 @@ func diffItem(it *render.Item, live remote.LiveEntry, locked bool, home string, 
 			break
 		}
 	}
-	if locked || adopted {
-		if adopted && !locked {
-			return "~", "adopt (will back up)", true
+	if lockEntry != nil {
+		expType := expectedLiveType(it.Kind)
+		if live.Type != expType {
+			if !force {
+				return "!", fmt.Sprintf("unexpected destination type on target (expected %s, found %s; pass --force to replace)", expType, live.Type), false
+			}
+			return "~", fmt.Sprintf("unexpected destination type (found %s; forced overwrite, will back up)", live.Type), true
+		}
+		if (it.Kind == "file" || it.Kind == "tree") && lockEntry.SHA256 != "" && live.SHA != lockEntry.SHA256 {
+			if !force {
+				return "!", "modified on target since last sync (run liv pull or pass --force)", false
+			}
+			return "~", "modified on target (forced overwrite, will back up)", true
+		}
+		if it.Kind == "link" && lockEntry.LinkTarget != "" && collapseHome(live.Target, home) != collapseHome(lockEntry.LinkTarget, home) {
+			if !force {
+				return "!", "symlink modified on target since last sync (pass --force to replace)", false
+			}
+			return "~", "symlink modified on target (forced overwrite, will back up)", true
 		}
 		return "~", "differs", true
 	}
-	return "!", "unmanaged path already exists (add to adopt to take over)", false
+	if adopted {
+		return "~", "adopt (will back up)", true
+	}
+	if force {
+		return "~", "unmanaged path (forced overwrite, will back up)", true
+	}
+	return "!", "unmanaged path already exists (add to adopt or pass --force to take over)", false
 }
 
 func SummarizeSkillshare(res map[string]any) (bool, []string) {
@@ -366,6 +552,10 @@ func FormatPlan(tp *TargetPlan) string {
 }
 
 func SyncTarget(repo *model.Repo, tp *TargetPlan, commit string) error {
+	return SyncTargetWithOptions(repo, tp, commit, false)
+}
+
+func SyncTargetWithOptions(repo *model.Repo, tp *TargetPlan, commit string, force bool) error {
 	if tp.Error != "" {
 		return model.Errf("%s: %s", tp.Target.ID, tp.Error)
 	}
@@ -456,8 +646,11 @@ func SyncTarget(repo *model.Repo, tp *TargetPlan, commit string) error {
 		return model.Errf("%s: skillshare sync failed: %v", tp.Target.ID, resp.Result["stderr"])
 	}
 
-	// Commit outward-synced state inside the environment's own standalone skillshare git repo & tag `livery-base`
-	_, _ = remote.CommitEnvSkillshareBase(tp.Target, tp.Target.SkillshareRoot, commit)
+	// Commit outward-synced state inside the environment's standalone skillshare git repo, tag `livery-base`,
+	// and push the per-host branch when skillshare_git_remote is configured.
+	if _, err := remote.SyncEnvSkillshareGitBranch(tp.Target, tp.Target.SkillshareRoot, commit, force); err != nil {
+		return err
+	}
 
 	// Ensure configured harness CLIs (claude, codex, agy, opencode, etc.) are installed when install_harnesses = true
 	if tp.Target.InstallHarnesses && tp.Target.Home == "" {

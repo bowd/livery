@@ -77,14 +77,16 @@ type Target struct {
 	T3SettingsFile        string
 
 	// Stock runkids/skillshare distribution settings (single skill backend in Livery)
-	SkillshareRoot        string
-	SkillshareBin         string
-	SkillshareTargets     []string
-	SkillshareMode        string
-	SkillshareTargetModes map[string]string
-	SkillshareTargetPaths map[string]string
-	SkillshareManageMCP   bool
-	SkillshareManageHooks bool
+	SkillshareRoot         string
+	SkillshareBin          string
+	SkillshareTargets      []string
+	SkillshareMode         string
+	SkillshareTargetModes  map[string]string
+	SkillshareTargetPaths  map[string]string
+	SkillshareManageMCP    bool
+	SkillshareManageHooks  bool
+	SkillshareGitRemote    string
+	SkillshareBranchPrefix string
 }
 
 func (t *Target) IsLocal() bool {
@@ -134,6 +136,44 @@ func (t *Target) EffectiveSkillshareTargets() []string {
 		}
 	}
 	return out
+}
+
+// SkillshareBranch returns the per-host Git branch name for this target's skillshare repo
+// (e.g. "env/dev-macbook" for target ID "dev@macbook" with default prefix "env/").
+func (t *Target) SkillshareBranch() string {
+	prefix := strings.TrimSpace(t.SkillshareBranchPrefix)
+	if prefix == "" {
+		prefix = "env/"
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	slug := sanitizeBranchSlug(t.ID)
+	if slug == "" {
+		slug = "host"
+	}
+	return prefix + slug
+}
+
+func sanitizeBranchSlug(id string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.TrimSpace(id) {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if ok {
+			b.WriteRune(r)
+			prevDash = (r == '-')
+		} else if !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	s := b.String()
+	for strings.Contains(s, "..") {
+		s = strings.ReplaceAll(s, "..", "-")
+	}
+	s = strings.Trim(s, "-.")
+	return s
 }
 
 type Fragment struct {

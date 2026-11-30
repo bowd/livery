@@ -138,8 +138,8 @@ Profiles, groups & onboarding:
 
 Fleet & repo control plane:
   liv ui [--port 19400] [--no-open]   open the Livery Meta-UI (wraps stock skillshare ui)
-  liv plan [--target <id>]            preview changes across targets
-  liv sync [--target <id>]            outward sync: compile & push to environments + tag livery-base
+  liv plan [--target <id>] [--force]  preview changes across targets (blocks on target drift unless --force)
+  liv sync [--target <id>] [--force]  outward sync: compile & push to environments + tag livery-base / push env branch
   liv drift [--target <id>]           inspect local changes in environments vs livery-base
   liv pull [--target <id>] [--dry-run] backward sync: pull host edits into XDG catalog
   liv migrate [--from <dir>] [--to <dir>] migrate repo data into ~/.local/share/livery
@@ -659,6 +659,7 @@ func cmdCheck(args []string) int {
 func cmdPlan(args []string) int {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	targetID := fs.String("target", "", "single target id")
+	force := fs.Bool("force", false, "override target-side drift and unmanaged path conflicts (still backs up)")
 	repoFlag := fs.String("repo", "", "path to livery repo")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -680,7 +681,7 @@ func cmdPlan(args []string) int {
 	}
 	rc := 0
 	for _, t := range targets {
-		tp := fleet.PlanTarget(repo, t)
+		tp := fleet.PlanTargetWithOptions(repo, t, fleet.PlanOptions{Force: *force})
 		fmt.Println(fleet.FormatPlan(tp))
 		if tp.Error != "" || len(tp.By("!")) > 0 {
 			rc = 1
@@ -693,6 +694,7 @@ func cmdSync(args []string) int {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	targetID := fs.String("target", "", "single target id")
 	allowDirty := fs.Bool("allow-dirty", false, "sync even with uncommitted git changes")
+	force := fs.Bool("force", false, "override target-side drift, unmanaged paths, and remote branch conflicts (backs up overwritten files)")
 	repoFlag := fs.String("repo", "", "path to livery repo")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -727,13 +729,13 @@ func cmdSync(args []string) int {
 	commit := repo.HeadCommit()
 	rc := 0
 	for _, t := range targets {
-		tp := fleet.PlanTarget(repo, t)
+		tp := fleet.PlanTargetWithOptions(repo, t, fleet.PlanOptions{Force: *force})
 		fmt.Println(fleet.FormatPlan(tp))
 		if tp.Error != "" {
 			rc = 1
 			continue
 		}
-		if err := fleet.SyncTarget(repo, tp, commit); err != nil {
+		if err := fleet.SyncTargetWithOptions(repo, tp, commit, *force); err != nil {
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			rc = 1
 			continue

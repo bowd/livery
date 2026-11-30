@@ -359,10 +359,12 @@ func (r *Repo) loadInventory() error {
 			SkillshareBin:         asString(tm, "skillshare_bin", asString(d, "skillshare_bin", "")),
 			SkillshareTargets:     ssTargets,
 			SkillshareMode:        ssMode,
-			SkillshareTargetModes: mergeStringMaps(defSSModes, asStringMap(tm, "skillshare_target_modes")),
-			SkillshareTargetPaths: mergeStringMaps(defSSPaths, asStringMap(tm, "skillshare_target_paths")),
-			SkillshareManageMCP:   asBool(tm, "skillshare_manage_mcp", asBool(d, "skillshare_manage_mcp", true)),
-			SkillshareManageHooks: asBool(tm, "skillshare_manage_hooks", asBool(d, "skillshare_manage_hooks", true)),
+			SkillshareTargetModes:  mergeStringMaps(defSSModes, asStringMap(tm, "skillshare_target_modes")),
+			SkillshareTargetPaths:  mergeStringMaps(defSSPaths, asStringMap(tm, "skillshare_target_paths")),
+			SkillshareManageMCP:    asBool(tm, "skillshare_manage_mcp", asBool(d, "skillshare_manage_mcp", true)),
+			SkillshareManageHooks:  asBool(tm, "skillshare_manage_hooks", asBool(d, "skillshare_manage_hooks", true)),
+			SkillshareGitRemote:    strings.TrimSpace(asString(tm, "skillshare_git_remote", asString(d, "skillshare_git_remote", ""))),
+			SkillshareBranchPrefix: strings.TrimSpace(asString(tm, "skillshare_branch_prefix", asString(d, "skillshare_branch_prefix", "env/"))),
 		}
 		r.Targets = append(r.Targets, t)
 	}

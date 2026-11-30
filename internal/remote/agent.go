@@ -219,6 +219,15 @@ func handleApply(req AgentRequest, home string) AgentResponse {
 					rel = strings.TrimPrefix(abs, "/")
 				}
 				dst := filepath.Join(broot, stamp, filepath.FromSlash(rel))
+				if _, err := os.Lstat(dst); err == nil {
+					for i := 1; ; i++ {
+						cand := fmt.Sprintf("%s.%d", dst, i)
+						if _, err := os.Lstat(cand); os.IsNotExist(err) {
+							dst = cand
+							break
+						}
+					}
+				}
 				_ = os.MkdirAll(filepath.Dir(dst), 0o755)
 				if err := os.Rename(abs, dst); err != nil {
 					return AgentResponse{OK: false, Home: home, Error: fmt.Sprintf("backup %s: %v", st.Path, err), Result: map[string]any{"done": done}}

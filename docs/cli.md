@@ -54,8 +54,8 @@ All control-plane commands resolve the repository via `--repo <dir>`, `$LIVERY_H
 |---|---|
 | `liv ui [--host 127.0.0.1] [--port 19400] [--no-open]` | Start the Livery Meta-UI server (auto-reloads seamlessly when `~/.local/bin/liv` is updated). |
 | `liv check [--repo <dir>]` | Validate `inventory.toml`, profiles, prompt fragments, MCP/hook specs, and launcher profiles. |
-| `liv plan [--target <id>]` | Compute and display pending `+` / `~` / `-` / `!` changes and `skillshare` diff per environment without writing. |
-| `liv sync [--target <id>] [--allow-dirty]` | Compile & push Catalog, Matrix, Prompt Fragments, and Launchers to targets, run `skillshare sync`, update `provenance/lock.toml`, and advance each host's `livery-base` Git tag. |
+| `liv plan [--target <id>] [--force]` | Compute and display pending `+` / `~` / `-` / `!` changes and `skillshare` diff per environment without writing. Blocks (`!`) if a managed destination was modified on target, changed type, or has un-pulled local/remote Skillshare Git commits since `livery-base` (pass `--force` to preview a forced overwrite). |
+| `liv sync [--target <id>] [--allow-dirty] [--force]` | Compile & push Catalog, Matrix, Prompt Fragments, and Launchers to targets, run `skillshare sync`, update `provenance/lock.toml`, advance each host's `livery-base` Git tag, and (when `skillshare_git_remote` is configured) push each host's per-host `env/<target-slug>` branch with upstream tracking (`@{u}`, compatible out-of-the-box with `runkids/skillshare`'s Herdr mod). Refuses to overwrite target-side drift or un-pulled remote commits unless `--force` is passed (always backs up overwritten paths). |
 | `liv drift [--target <id>] [--json]` | Inspect edits made directly on environments since their last `livery-base` snapshot. |
 | `liv pull [--target <id>] [--dry-run] [--delete]` | Pull host-side Skillshare config and skill edits back into the control plane. |
 | `liv audit [--target <id>] [--threshold <sev>] [--json]` | Run stock `skillshare audit` security checks across Catalog or target skills. |

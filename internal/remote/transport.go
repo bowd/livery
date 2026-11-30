@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -253,9 +254,21 @@ func RsyncPullDir(t *model.Target, srcAbs, dstLocal string, dryRun, deleteExtra 
 	return changed, nil
 }
 
+func shSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
 // CommitEnvSkillshareBase initializes (if needed) a standalone git repo inside the target's skillshare
-// directory, commits the outward-synced state, and advances the `livery-base` tag to HEAD.
+// directory, commits the outward-synced state, advances the `livery-base` tag to HEAD, and when
+// `skillshare_git_remote` is configured, pushes to the target's per-host branch (non-force).
 func CommitEnvSkillshareBase(t *model.Target, sroot, commitRef string) (string, error) {
+	return SyncEnvSkillshareGitBranch(t, sroot, commitRef, false)
+}
+
+// SyncEnvSkillshareGitBranch commits the outward-synced skillshare state, advances `livery-base`,
+// and when t.SkillshareGitRemote is non-empty, switches to t.SkillshareBranch(), checks for un-pulled
+// remote commits (unless force is true), and pushes with upstream tracking (`@{u}`).
+func SyncEnvSkillshareGitBranch(t *model.Target, sroot, commitRef string, force bool) (string, error) {
 	if sroot == "" {
 		sroot = "~/.local/share/agent-config/skillshare"
 	}
@@ -263,9 +276,20 @@ func CommitEnvSkillshareBase(t *model.Target, sroot, commitRef string) (string, 
 	if commitRef == "" {
 		commitRef = "sync"
 	}
+	remoteURL := strings.TrimSpace(t.SkillshareGitRemote)
+	branch := t.SkillshareBranch()
+	forceFlag := 0
+	if force {
+		forceFlag = 1
+	}
 	script := fmt.Sprintf(`
 set -eu
-DIR="$HOME/%s"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-}/bin:/run/current-system/sw/bin:$PATH"
+DIR="$HOME/"%s
+REMOTE=%s
+BRANCH=%s
+COMMIT_REF=%s
+FORCE=%d
 mkdir -p "$DIR/skills"
 if ! command -v git >/dev/null 2>&1; then
   printf '__BASE__=\n'
@@ -280,17 +304,58 @@ git config user.email "livery@local"
 if [ ! -f .gitignore ]; then
   printf '.DS_Store\n__pycache__/\n' > .gitignore
 fi
+NEED_FORCE_PUSH=0
+if [ -n "$REMOTE" ]; then
+  CUR_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+  if [ "$CUR_BRANCH" != "$BRANCH" ]; then
+    if git rev-parse --verify HEAD >/dev/null 2>&1; then
+      git checkout -B "$BRANCH" >/dev/null 2>&1
+    else
+      git symbolic-ref HEAD "refs/heads/$BRANCH"
+    fi
+  fi
+  if git remote get-url origin >/dev/null 2>&1; then
+    git remote set-url origin "$REMOTE"
+  else
+    git remote add origin "$REMOTE"
+  fi
+  git config remote.origin.fetch "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+  GIT_TERMINAL_PROMPT=0 git fetch -q origin "$BRANCH" 2>/dev/null || true
+  if git rev-parse --verify "refs/remotes/origin/$BRANCH" >/dev/null 2>&1; then
+    if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+      if [ "$FORCE" -ne 1 ]; then
+        echo "remote origin/$BRANCH already exists with un-pulled commits (run liv pull or pass --force)" >&2
+        exit 1
+      fi
+      NEED_FORCE_PUSH=1
+    elif ! git merge-base --is-ancestor "refs/remotes/origin/$BRANCH" HEAD; then
+      if [ "$FORCE" -ne 1 ]; then
+        echo "remote origin/$BRANCH has un-pulled commits (run liv pull or pass --force)" >&2
+        exit 1
+      fi
+      NEED_FORCE_PUSH=1
+    fi
+  fi
+fi
 git add -A
 if ! git diff --cached --quiet; then
-  git commit -q -m "livery outward sync (%s)"
+  git commit -q -m "livery outward sync ($COMMIT_REF)"
 elif ! git rev-parse --verify HEAD >/dev/null 2>&1; then
-  git commit -q --allow-empty -m "livery outward sync (%s)"
+  git commit -q --allow-empty -m "livery outward sync ($COMMIT_REF)"
 fi
 git tag -f livery-base HEAD >/dev/null
+if [ -n "$REMOTE" ]; then
+  if [ "$NEED_FORCE_PUSH" -eq 1 ]; then
+    GIT_TERMINAL_PROMPT=0 git push -q --force-with-lease -u origin "$BRANCH"
+  else
+    GIT_TERMINAL_PROMPT=0 git push -q -u origin "$BRANCH"
+  fi
+  git branch --set-upstream-to="origin/$BRANCH" "$BRANCH" >/dev/null 2>&1 || true
+fi
 printf '__BASE__=%%s\n' "$(git rev-parse --short HEAD)"
-`, rel, commitRef, commitRef)
+`, shSingleQuote(rel), shSingleQuote(remoteURL), shSingleQuote(branch), shSingleQuote(commitRef), forceFlag)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
 	if t.IsLocal() {
@@ -326,15 +391,20 @@ printf '__BASE__=%%s\n' "$(git rev-parse --short HEAD)"
 }
 
 type EnvGitSnapshot struct {
-	Home        string   `json:"home"`
-	HasGit      bool     `json:"has_git"`
-	HasBase     bool     `json:"has_base"`
-	BaseSHA     string   `json:"base_sha"`
-	HeadSHA     string   `json:"head_sha"`
-	DiffLines   []string `json:"diff_lines"`   // name-status vs livery-base
-	Untracked   []string `json:"untracked"`    // untracked files
-	BaseConfig  string   `json:"-"`            // git show livery-base:config.yaml
-	LiveConfig  string   `json:"-"`            // live config.yaml on disk
+	Home            string   `json:"home"`
+	HasGit          bool     `json:"has_git"`
+	HasBase         bool     `json:"has_base"`
+	BaseSHA         string   `json:"base_sha"`
+	HeadSHA         string   `json:"head_sha"`
+	Branch          string   `json:"branch,omitempty"`
+	Remote          string   `json:"remote,omitempty"`
+	Upstream        string   `json:"upstream,omitempty"`
+	HeadAheadOfBase int      `json:"head_ahead_of_base,omitempty"`
+	RemoteAhead     int      `json:"remote_ahead,omitempty"`
+	DiffLines       []string `json:"diff_lines"` // name-status vs livery-base
+	Untracked       []string `json:"untracked"`  // untracked files
+	BaseConfig      string   `json:"-"`          // git show livery-base:config.yaml
+	LiveConfig      string   `json:"-"`          // live config.yaml on disk
 }
 
 // InspectEnvSkillshareGit inspects the target environment's standalone skillshare git repo against `livery-base`.
@@ -377,9 +447,14 @@ func InspectEnvSkillshareGit(t *model.Target, sroot string) (*EnvGitSnapshot, er
 		sroot = "~/.local/share/agent-config/skillshare"
 	}
 	rel := strings.TrimPrefix(strings.TrimRight(sroot, "/"), "~/")
+	wantRemote := strings.TrimSpace(t.SkillshareGitRemote)
+	wantBranch := t.SkillshareBranch()
 	script := fmt.Sprintf(`
 set -u
-DIR="$HOME/%s"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-}/bin:/run/current-system/sw/bin:$PATH"
+DIR="$HOME/"%s
+WANT_REMOTE=%s
+WANT_BRANCH=%s
 printf '__HOME__=%%s\n' "$HOME"
 if [ ! -d "$DIR" ] || ! command -v git >/dev/null 2>&1 || [ ! -d "$DIR/.git" ]; then
   printf '__HAS_GIT__=0\n'
@@ -387,10 +462,33 @@ if [ ! -d "$DIR" ] || ! command -v git >/dev/null 2>&1 || [ ! -d "$DIR/.git" ]; 
 fi
 cd "$DIR"
 printf '__HAS_GIT__=1\n'
+CUR_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+CUR_REMOTE=$(git remote get-url origin 2>/dev/null || true)
+CUR_UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
 HEAD_SHA=$(git rev-parse --short HEAD 2>/dev/null || true)
 BASE_SHA=$(git rev-parse --short livery-base 2>/dev/null || true)
+HEAD_AHEAD=0
+if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+  HEAD_AHEAD=$(git rev-list --count livery-base..HEAD 2>/dev/null || echo 0)
+fi
+REMOTE_AHEAD=0
+if [ -n "$WANT_REMOTE" ] && [ -n "$WANT_BRANCH" ] && [ "$CUR_REMOTE" = "$WANT_REMOTE" ]; then
+  GIT_TERMINAL_PROMPT=0 git fetch -q origin "$WANT_BRANCH" 2>/dev/null || true
+  if git rev-parse --verify "refs/remotes/origin/$WANT_BRANCH" >/dev/null 2>&1; then
+    if [ -n "$BASE_SHA" ]; then
+      REMOTE_AHEAD=$(git rev-list --count "livery-base..refs/remotes/origin/$WANT_BRANCH" 2>/dev/null || echo 0)
+    else
+      REMOTE_AHEAD=$(git rev-list --count "refs/remotes/origin/$WANT_BRANCH" 2>/dev/null || echo 0)
+    fi
+  fi
+fi
+printf '__BRANCH__=%%s\n' "$CUR_BRANCH"
+printf '__REMOTE__=%%s\n' "$CUR_REMOTE"
+printf '__UPSTREAM__=%%s\n' "$CUR_UPSTREAM"
 printf '__HEAD__=%%s\n' "$HEAD_SHA"
 printf '__BASE__=%%s\n' "$BASE_SHA"
+printf '__HEAD_AHEAD__=%%s\n' "$HEAD_AHEAD"
+printf '__REMOTE_AHEAD__=%%s\n' "$REMOTE_AHEAD"
 printf '__DIFF_START__\n'
 if [ -n "$BASE_SHA" ]; then
   git diff --name-status livery-base 2>/dev/null || true
@@ -409,7 +507,7 @@ if [ -f config.yaml ]; then
   cat config.yaml
 fi
 printf '\n__LIVE_CFG_END__\n'
-`, rel)
+`, shSingleQuote(rel), shSingleQuote(wantRemote), shSingleQuote(wantBranch))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -458,11 +556,21 @@ printf '\n__LIVE_CFG_END__\n'
 			snap.Home = strings.TrimSpace(strings.TrimPrefix(ln, "__HOME__="))
 		case strings.HasPrefix(ln, "__HAS_GIT__="):
 			snap.HasGit = strings.TrimSpace(strings.TrimPrefix(ln, "__HAS_GIT__=")) == "1"
+		case strings.HasPrefix(ln, "__BRANCH__="):
+			snap.Branch = strings.TrimSpace(strings.TrimPrefix(ln, "__BRANCH__="))
+		case strings.HasPrefix(ln, "__REMOTE__="):
+			snap.Remote = strings.TrimSpace(strings.TrimPrefix(ln, "__REMOTE__="))
+		case strings.HasPrefix(ln, "__UPSTREAM__="):
+			snap.Upstream = strings.TrimSpace(strings.TrimPrefix(ln, "__UPSTREAM__="))
 		case strings.HasPrefix(ln, "__HEAD__="):
 			snap.HeadSHA = strings.TrimSpace(strings.TrimPrefix(ln, "__HEAD__="))
 		case strings.HasPrefix(ln, "__BASE__="):
 			snap.BaseSHA = strings.TrimSpace(strings.TrimPrefix(ln, "__BASE__="))
 			snap.HasBase = snap.BaseSHA != ""
+		case strings.HasPrefix(ln, "__HEAD_AHEAD__="):
+			snap.HeadAheadOfBase, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "__HEAD_AHEAD__=")))
+		case strings.HasPrefix(ln, "__REMOTE_AHEAD__="):
+			snap.RemoteAhead, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "__REMOTE_AHEAD__=")))
 		}
 	}
 	if blk := extractBlock("__DIFF_START__", "__DIFF_END__"); blk != "" {

@@ -22,9 +22,11 @@ var AllowedTargetEditKeys = map[string]bool{
 	"skillshare_mode":         true,
 	"skillshare_manage_mcp":   true,
 	"skillshare_manage_hooks": true,
-	"skillshare_bin":          true,
-	"skillshare_root":         true,
-	"install_launcher_cli":    true,
+	"skillshare_bin":           true,
+	"skillshare_root":          true,
+	"skillshare_git_remote":    true,
+	"skillshare_branch_prefix": true,
+	"install_launcher_cli":     true,
 	"install_harnesses":       true,
 	"emit_shims":              true,
 	"sync_herdr_mod":          true,
@@ -204,6 +206,8 @@ func validateTargetPatch(patch map[string]any) (map[string]any, error) {
 			} else {
 				clean[k] = s
 			}
+		case "skillshare_git_remote", "skillshare_branch_prefix":
+			clean[k] = strings.TrimSpace(fmt.Sprint(v))
 		}
 	}
 	return clean, nil
