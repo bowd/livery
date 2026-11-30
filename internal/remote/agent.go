@@ -301,6 +301,25 @@ func parseJSONObject(s string) map[string]any {
 	return m
 }
 
+func normalizeSkillshareStateOwner(home, oldOwner, newOwner string) {
+	if oldOwner == "" || newOwner == "" || oldOwner == newOwner {
+		return
+	}
+	for _, sub := range []string{"mcp", "hooks"} {
+		p := filepath.Join(home, ".local", "state", "skillshare", sub, "state.json")
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		oldQuoted, _ := json.Marshal(oldOwner)
+		newQuoted, _ := json.Marshal(newOwner)
+		updated := strings.ReplaceAll(string(raw), string(oldQuoted), string(newQuoted))
+		if updated != string(raw) {
+			_ = os.WriteFile(p, []byte(updated), 0o600)
+		}
+	}
+}
+
 func configHasPlugins(cfgPath string) bool {
 	b, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -340,8 +359,20 @@ func handleSkillshareSync(req AgentRequest, home string) AgentResponse {
 	}
 	// Always ensure sources.skills dir exists even for 0-skill targets
 	_ = os.MkdirAll(filepath.Join(filepath.Dir(cfgPath), "skills"), 0o755)
-	env := append(os.Environ(), "SKILLSHARE_CONFIG="+cfgPath, "NO_COLOR=1")
-	hasPlugins := configHasPlugins(cfgPath)
+	// Prefer ~/.config/skillshare/config.yaml when it points to the exact same file (via Livery's
+	// symlink) so stock `skillshare` CLI and Herdr's skillshare panel agree on the owner path.
+	effectiveCfg := cfgPath
+	defaultCfg := filepath.Join(home, ".config", "skillshare", "config.yaml")
+	if fi1, err1 := os.Stat(cfgPath); err1 == nil {
+		if fi2, err2 := os.Stat(defaultCfg); err2 == nil && os.SameFile(fi1, fi2) {
+			effectiveCfg = defaultCfg
+			if !req.DryRun {
+				normalizeSkillshareStateOwner(home, cfgPath, defaultCfg)
+			}
+		}
+	}
+	env := append(os.Environ(), "SKILLSHARE_CONFIG="+effectiveCfg, "NO_COLOR=1")
+	hasPlugins := configHasPlugins(effectiveCfg)
 
 	if req.DryRun {
 		diffCmd := exec.Command(bin, "diff", "-g", "--json")
