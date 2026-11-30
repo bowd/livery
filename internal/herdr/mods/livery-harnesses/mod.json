@@ -4,7 +4,8 @@
   "focusable": true,
   "overlay": {
     "kind": "window",
-    "width": 520,
-    "height": 540
+    "width": 540,
+    "height": 580,
+    "frame": "none"
   }
 }

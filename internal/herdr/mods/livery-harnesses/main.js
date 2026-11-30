@@ -130,8 +130,9 @@ function openFleetWindow() {
     mod: "livery-harnesses",
     kind: "window",
     key: "livery-harnesses",
-    width: 520,
-    height: 540,
+    width: 540,
+    height: 580,
+    frame: "none",
   });
 }
 
@@ -421,10 +422,21 @@ export default class LiveryHarnesses extends View {
 
     const reachableList = (rep?.targets ?? []).filter((x) => x.reachable);
     const unreachableList = (rep?.targets ?? []).filter((x) => !x.reachable);
-    const latestEntries = Object.entries(rep?.latest ?? {}).filter(([k]) => k !== "skillshare");
+    const latestOrder = ["agy", "claude", "codex", "opencode", "openclaw"];
+    const latestEntries = Object.entries(rep?.latest ?? {})
+      .filter(([k]) => k !== "skillshare")
+      .sort(([a], [b]) => {
+        const ia = latestOrder.indexOf(a);
+        const ib = latestOrder.indexOf(b);
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+      });
 
     return v_flex()
       .size_full()
+      .overflow_hidden()
+      .rounded(10)
+      .border(1)
+      .border_color(t.border)
       .bg(t.background)
       .text_color(t.foreground)
       .text_size(12.5)

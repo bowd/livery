@@ -107,41 +107,38 @@ func FetchLatestHarnessVersions(ctx context.Context) map[string]string {
 		ch <- res{key, ""}
 	}
 
+	fetchText := func(url string) string {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err == nil {
+			req.Header.Set("User-Agent", "livery-cli/0.1")
+			if resp, err := stdClient.Do(req); err == nil {
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+				resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 && len(b) > 0 {
+					return string(b)
+				}
+			}
+		}
+		// Fallback to system curl (uses OS native trust store when built with CGO_ENABLED=0)
+		out, err := exec.CommandContext(ctx, "curl", "-fsSL", "--max-time", "5", url).Output()
+		if err != nil {
+			return ""
+		}
+		return string(out)
+	}
+
 	// 1. claude
 	go func() {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://downloads.claude.ai/claude-code-releases/latest", nil)
-		if err != nil {
-			ch <- res{"claude", ""}
-			return
-		}
-		resp, err := stdClient.Do(req)
-		if err != nil {
-			ch <- res{"claude", ""}
-			return
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		ch <- res{"claude", ExtractSemver(string(b))}
+		ch <- res{"claude", ExtractSemver(fetchText("https://downloads.claude.ai/claude-code-releases/latest"))}
 	}()
 
 	// 2. agy
 	go func() {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json", nil)
-		if err != nil {
-			ch <- res{"agy", ""}
-			return
-		}
-		resp, err := stdClient.Do(req)
-		if err != nil {
-			ch <- res{"agy", ""}
-			return
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		raw := fetchText("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json")
 		var doc struct {
 			Version string `json:"version"`
 		}
-		_ = json.Unmarshal(b, &doc)
+		_ = json.Unmarshal([]byte(raw), &doc)
 		ch <- res{"agy", ExtractSemver(doc.Version)}
 	}()
 
