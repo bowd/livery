@@ -20,18 +20,41 @@ func TestInstallCheckUninstallMod(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(herdrDir, "keys.json"), kb, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Seed a custom Herdr layout with a sidebar + sidebar-footer to test docking
+	layoutsDir := filepath.Join(herdrDir, "layouts")
+	_ = os.MkdirAll(layoutsDir, 0o755)
+	customLayout := map[string]any{
+		"id":   "root",
+		"type": "row",
+		"children": []any{
+			map[string]any{
+				"id":   "sidebar",
+				"type": "column",
+				"children": []any{
+					map[string]any{"id": "spaces", "type": "block"},
+					map[string]any{"id": "sidebar-footer", "type": "block"},
+				},
+			},
+		},
+	}
+	lb, _ := json.MarshalIndent(customLayout, "", "  ")
+	_ = os.WriteFile(filepath.Join(layoutsDir, "herdr-folders.json"), lb, 0o644)
 
 	st, err := InstallMod(InstallOptions{
-		HerdrDir:    herdrDir,
-		Symlink:     false,
-		CompatAlias: true,
-		UpdateKeys:  true,
+		HerdrDir:      herdrDir,
+		Symlink:       false,
+		CompatAlias:   true,
+		UpdateKeys:    true,
+		DockHarnesses: true,
 	})
 	if err != nil {
 		t.Fatalf("InstallMod: %v", err)
 	}
-	if !st.Installed || !st.CompatAlias || !st.KeyBound || !st.UpToDate {
+	if !st.Installed || !st.HarnessesModInstalled || !st.CompatAlias || !st.KeyBound || !st.UpToDate {
 		t.Fatalf("unexpected status after install: %+v", st)
+	}
+	if len(st.DockedLayouts) != 1 || st.DockedLayouts[0] != "herdr-folders" {
+		t.Fatalf("expected docked layout herdr-folders, got %+v", st.DockedLayouts)
 	}
 	if st.ExpectedSHA256 == "" || st.InstalledSHA256 != st.ExpectedSHA256 {
 		t.Fatalf("checksum mismatch: expected=%q installed=%q", st.ExpectedSHA256, st.InstalledSHA256)
@@ -72,10 +95,12 @@ func TestInstallCheckUninstallMod(t *testing.T) {
 		t.Fatalf("unexpected keys.json: %+v", updated)
 	}
 
-	// Run real `herdr-app check` on installed embedded copy if binary is available
+	// Run real `herdr-app check` on both installed embedded mods if binary is available
 	if FindHerdrAppBinary() != "" {
-		if out, err := CheckMod(st.ModDir); err != nil {
-			t.Fatalf("herdr-app check failed: %v\n%s", err, out)
+		for _, md := range []string{st.ModDir, filepath.Join(filepath.Dir(st.ModDir), HarnessesModName)} {
+			if out, err := CheckMod(md); err != nil {
+				t.Fatalf("herdr-app check failed on %s: %v\n%s", md, err, out)
+			}
 		}
 	}
 

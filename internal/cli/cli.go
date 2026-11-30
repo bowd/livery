@@ -106,6 +106,10 @@ func Run(args []string) int {
 		return cmdApps(rest)
 	case "install":
 		return cmdInstall(rest)
+	case "harnesses":
+		return cmdHarnesses(rest)
+	case "update-harnesses", "upgrade-harnesses":
+		return cmdHarnesses(append([]string{"update"}, rest...))
 	default:
 		fmt.Fprintf(os.Stderr, "liv: unknown command %q (run `liv --help`)\n", cmd)
 		return 2
@@ -145,6 +149,7 @@ Fleet & repo control plane:
   liv secrets <status|sync|import-t3> cross-host secret parity & stdin sync
 
 Environments & Herdr mod:
+  liv harnesses [status|update]       check or update harness CLIs (claude, codex, agy, opencode) across all servers
   liv install <harness...|all>        install harness CLIs (agy, claude, codex, opencode) locally or with --target/--all
   liv env <discover|probe|add|remove|bootstrap>
   liv herdr <status|install-mod|check-mod|checksum|export-mod|uninstall-mod>
@@ -1444,6 +1449,7 @@ func cmdHerdr(args []string) int {
 			fmt.Printf("Symlink          : -> %s\n", st.SymlinkTarget)
 		}
 		fmt.Printf("Compat alias     : agent-launcher -> livery-launcher (%v)\n", st.CompatAlias)
+		fmt.Printf("Harnesses mod    : %s (installed=%v, docked=%v)\n", herdr.HarnessesModName, st.HarnessesModInstalled, st.DockedLayouts)
 		fmt.Printf("Keybinding       : cmd-shift-n = %q (bound=%v)\n", st.KeyValue, st.KeyBound)
 		return 0
 
@@ -1453,6 +1459,7 @@ func cmdHerdr(args []string) int {
 		symlink := fs.Bool("symlink", false, "symlink to livery repo source for development")
 		noCompat := fs.Bool("no-compat-alias", false, "do not maintain agent-launcher compatibility symlink")
 		noKeys := fs.Bool("no-keys", false, "do not update keys.json")
+		noDock := fs.Bool("no-dock", false, "do not dock livery-harnesses bar into custom Herdr layouts")
 		repoFlag := fs.String("repo", "", "path to livery repo (for --symlink)")
 		if err := fs.Parse(rest); err != nil {
 			return 2
@@ -1462,28 +1469,34 @@ func cmdHerdr(args []string) int {
 			repoRoot = optionalRepoRoot()
 		}
 		st, err := herdr.InstallMod(herdr.InstallOptions{
-			HerdrDir:    *herdrDir,
-			RepoRoot:    repoRoot,
-			Symlink:     *symlink,
-			CompatAlias: !*noCompat,
-			UpdateKeys:  !*noKeys,
+			HerdrDir:      *herdrDir,
+			RepoRoot:      repoRoot,
+			Symlink:       *symlink,
+			CompatAlias:   !*noCompat,
+			UpdateKeys:    !*noKeys,
+			DockHarnesses: !*noDock,
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "liv herdr install-mod:", err)
 			return 1
 		}
-		fmt.Printf("Installed %s into %s (sha256:%s)\n", herdr.ModName, st.ModDir, st.ExpectedSHA256[:12])
+		fmt.Printf("Installed %s & %s into %s (sha256:%s)\n", herdr.ModName, herdr.HarnessesModName, filepath.Dir(st.ModDir), st.ExpectedSHA256[:12])
 		if st.CompatAlias {
 			fmt.Println("  maintained compat symlink: agent-launcher -> livery-launcher")
 		}
 		if st.KeyBound {
-			fmt.Printf("  bound cmd-shift-n -> mod.open:%s in keys.json\n", herdr.ModName)
+			fmt.Printf("  bound cmd-shift-n -> mod.open:%s, cmd-shift-u -> mod.open:%s in keys.json\n", herdr.ModName, herdr.HarnessesModName)
+		}
+		if len(st.DockedLayouts) > 0 {
+			fmt.Printf("  docked %s sidebar bar into layout(s): %s\n", herdr.HarnessesModName, strings.Join(st.DockedLayouts, ", "))
 		}
 		if st.HerdrAppBin != "" {
-			if out, err := herdr.CheckMod(st.ModDir); err == nil {
-				fmt.Printf("  %s\n", out)
-			} else {
-				fmt.Fprintf(os.Stderr, "  herdr-app check warning: %s\n", out)
+			for _, md := range []string{st.ModDir, filepath.Join(filepath.Dir(st.ModDir), herdr.HarnessesModName)} {
+				if out, err := herdr.CheckMod(md); err == nil {
+					fmt.Printf("  %s\n", out)
+				} else {
+					fmt.Fprintf(os.Stderr, "  herdr-app check warning: %s\n", out)
+				}
 			}
 		}
 		return 0
@@ -1626,6 +1639,135 @@ func cmdInstall(args []string) int {
 		}
 	}
 	return rc
+}
+
+func cmdHarnesses(args []string) int {
+	sub := "status"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "status", "ls", "list", "check":
+			sub = "status"
+			rest = args[1:]
+		case "update", "upgrade":
+			sub = "update"
+			rest = args[1:]
+		}
+	}
+
+	fs := flag.NewFlagSet("harnesses "+sub, flag.ContinueOnError)
+	targetID := fs.String("target", "", "filter to a single target id")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	force := fs.Bool("force", false, "reinstall even when already at latest version (update only)")
+	repoFlag := fs.String("repo", "", "path to livery repo")
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+
+	root, err := mustRepoRoot(*repoFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv harnesses:", err)
+		return 1
+	}
+	repo, err := model.LoadRepo(root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv harnesses:", err)
+		return 1
+	}
+	targets, err := selectTargets(repo, *targetID)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv harnesses:", err)
+		return 2
+	}
+
+	var explicit []string
+	for _, raw := range fs.Args() {
+		if raw == "all" {
+			explicit = append(explicit, "claude", "codex", "agy", "opencode")
+			continue
+		}
+		h := launcher.NormalizeHarnessName(raw)
+		if !launcher.CanInstallHarness(h) {
+			fmt.Fprintf(os.Stderr, "liv harnesses: unsupported harness %q\n", raw)
+			return 2
+		}
+		explicit = append(explicit, h)
+	}
+
+	if sub == "status" {
+		rep := fleet.CheckFleetHarnesses(repo, targets, explicit)
+		if *jsonOut {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(b))
+			return 0
+		}
+		if len(rep.Latest) > 0 {
+			var parts []string
+			for _, k := range []string{"claude", "codex", "agy", "opencode"} {
+				if v := rep.Latest[k]; v != "" {
+					parts = append(parts, fmt.Sprintf("%s=%s", k, v))
+				}
+			}
+			fmt.Printf("Upstream latest: %s\n\n", strings.Join(parts, "  "))
+		}
+		for _, tr := range rep.Targets {
+			if !tr.Reachable {
+				fmt.Printf("== %s (%s) — UNREACHABLE (%s)\n", tr.Target, tr.SSH, tr.Error)
+				continue
+			}
+			fmt.Printf("== %s (%s)\n", tr.Target, tr.SSH)
+			for _, hs := range tr.Harnesses {
+				switch hs.Status {
+				case "up_to_date":
+					fmt.Printf("  ✓ %-10s %-12s (latest %s)\n", hs.Harness, hs.Installed, hs.Latest)
+				case "outdated":
+					fmt.Printf("  ↑ %-10s %-12s -> %s available\n", hs.Harness, hs.Installed, hs.Latest)
+				case "missing":
+					fmt.Printf("  ✗ %-10s missing      (latest %s)\n", hs.Harness, hs.Latest)
+				default:
+					fmt.Printf("  • %-10s %s\n", hs.Harness, hs.Installed)
+				}
+			}
+		}
+		fmt.Printf("\nSummary: %d reachable, %d outdated, %d missing", rep.ReachableTargets, rep.TotalOutdated, rep.TotalMissing)
+		if rep.UnreachableTargets > 0 {
+			fmt.Printf(", %d unreachable", rep.UnreachableTargets)
+		}
+		fmt.Println()
+		if rep.ActionNeeded > 0 {
+			fmt.Println("Run `liv harnesses update` (or click Update in Herdr) to update all servers.")
+		}
+		return 0
+	}
+
+	// sub == "update"
+	res := fleet.UpdateFleetHarnesses(repo, targets, explicit, *force)
+	if *jsonOut {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+		if res.FailedCount > 0 {
+			return 1
+		}
+		return 0
+	}
+	if len(res.Actions) == 0 {
+		fmt.Printf("All harnesses across %d reachable target(s) are already up to date.\n", res.After.ReachableTargets)
+		return 0
+	}
+	for _, a := range res.Actions {
+		if a.Action == "failed" {
+			fmt.Fprintf(os.Stderr, "  ✗ %-22s %-10s FAILED: %s\n", a.Target, a.Harness, a.Error)
+		} else if a.From != "" {
+			fmt.Printf("  ✓ %-22s %-10s %s -> %s (%s)\n", a.Target, a.Harness, a.From, a.To, a.Binary)
+		} else {
+			fmt.Printf("  + %-22s %-10s installed %s (%s)\n", a.Target, a.Harness, a.To, a.Binary)
+		}
+	}
+	fmt.Printf("\nUpdated %d harness(es) (%d failed).\n", res.UpdatedCount, res.FailedCount)
+	if res.FailedCount > 0 {
+		return 1
+	}
+	return 0
 }
 
 func splitCSV(s string) []string {

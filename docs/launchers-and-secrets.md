@@ -71,10 +71,11 @@ liv herdr install-mod
 liv apps herdr sync
 ```
 
-What `liv herdr install-mod` sets up:
-1. Installs `~/.config/herdr-app/mods/livery-launcher` (verified by SHA-256 bundle manifest in `liv status` and `liv doctor`).
-2. Binds `cmd-shift-n` → `mod.open:livery-launcher` in `~/.config/herdr-app/keys.json`.
-3. Maintains an `agent-launcher` compatibility symlink so companion mods like `agent-folders` continue working seamlessly.
+ What `liv herdr install-mod` sets up:
+1. Installs `~/.config/herdr-app/mods/livery-launcher` and `~/.config/herdr-app/mods/livery-harnesses` (verified by SHA-256 bundle manifests in `liv status` and `liv doctor`).
+2. Binds `cmd-shift-n` → `mod.open:livery-launcher` and `cmd-shift-u` → `mod.open:livery-harnesses` in `~/.config/herdr-app/keys.json`.
+3. Docks the compact `livery-harnesses` fleet status & one-click **`Update`** bar right above the sidebar footer in custom Herdr layouts (matching `liv harnesses status` / `liv harnesses update` on the CLI).
+4. Maintains an `agent-launcher` compatibility symlink so companion mods like `agent-folders` continue working seamlessly.
 
 ### The 3-Step Wizard (`Space → Profile → Launch`)
 1. **Space**: Pick any active or recent local/remote Herdr space — or create a new space on any connected machine.

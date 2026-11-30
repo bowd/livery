@@ -20,13 +20,16 @@ import (
 )
 
 const (
-	ModName        = "livery-launcher"
-	LegacyModName  = "agent-launcher"
-	DefaultBinding = "cmd-shift-n"
-	ManifestFile   = ".livery-mod.json"
+	ModName          = "livery-launcher"
+	HarnessesModName = "livery-harnesses"
+	LegacyModName    = "agent-launcher"
+	DefaultBinding   = "cmd-shift-n"
+	HarnessesBinding = "cmd-shift-u"
+	ManifestFile     = ".livery-mod.json"
+	DockBlockID      = "livery-dock"
 )
 
-//go:embed mods/livery-launcher/main.js mods/livery-launcher/mod.json mods/livery-launcher/keys.json mods/livery-launcher/RECIPE.md
+//go:embed mods/livery-launcher/main.js mods/livery-launcher/mod.json mods/livery-launcher/keys.json mods/livery-launcher/RECIPE.md mods/livery-harnesses/main.js mods/livery-harnesses/mod.json mods/livery-harnesses/keys.json mods/livery-harnesses/RECIPE.md
 var EmbeddedModFS embed.FS
 
 var bundledFiles = []string{"RECIPE.md", "keys.json", "main.js", "mod.json"}
@@ -168,27 +171,30 @@ func ExportModArchive(outPath string) (archiveSHA string, manifest ModManifest, 
 }
 
 type InstallOptions struct {
-	HerdrDir    string // defaults to ~/.config/herdr-app
-	RepoRoot    string // optional: required only when Symlink=true
-	Symlink     bool   // symlink to repo source instead of writing embedded files
-	CompatAlias bool   // keep ~/.config/herdr-app/mods/agent-launcher -> livery-launcher so agent-folders stays working
-	UpdateKeys  bool   // update ~/.config/herdr-app/keys.json binding cmd-shift-n -> mod.open:livery-launcher
+	HerdrDir      string // defaults to ~/.config/herdr-app
+	RepoRoot      string // optional: required only when Symlink=true
+	Symlink       bool   // symlink to repo source instead of writing embedded files
+	CompatAlias   bool   // keep ~/.config/herdr-app/mods/agent-launcher -> livery-launcher so agent-folders stays working
+	UpdateKeys    bool   // update ~/.config/herdr-app/keys.json bindings
+	DockHarnesses bool   // dock `livery-harnesses` bar above `sidebar-footer` in custom Herdr layouts
 }
 
 type ModStatus struct {
-	HerdrDir        string   `json:"herdr_dir"`
-	HerdrPresent    bool     `json:"herdr_present"`
-	ModDir          string   `json:"mod_dir"`
-	Installed       bool     `json:"installed"`
-	SymlinkTarget   string   `json:"symlink_target,omitempty"`
-	CompatAlias     bool     `json:"compat_alias"`
-	KeyBound        bool     `json:"key_bound"`
-	KeyValue        string   `json:"key_value,omitempty"`
-	HerdrAppBin     string   `json:"herdr_app_bin,omitempty"`
-	ExpectedSHA256  string   `json:"expected_sha256"`
-	InstalledSHA256 string   `json:"installed_sha256,omitempty"`
-	UpToDate        bool     `json:"up_to_date"`
-	DriftedFiles    []string `json:"drifted_files,omitempty"`
+	HerdrDir              string   `json:"herdr_dir"`
+	HerdrPresent          bool     `json:"herdr_present"`
+	ModDir                string   `json:"mod_dir"`
+	Installed             bool     `json:"installed"`
+	HarnessesModInstalled bool     `json:"harnesses_mod_installed"`
+	DockedLayouts         []string `json:"docked_layouts,omitempty"`
+	SymlinkTarget         string   `json:"symlink_target,omitempty"`
+	CompatAlias           bool     `json:"compat_alias"`
+	KeyBound              bool     `json:"key_bound"`
+	KeyValue              string   `json:"key_value,omitempty"`
+	HerdrAppBin           string   `json:"herdr_app_bin,omitempty"`
+	ExpectedSHA256        string   `json:"expected_sha256"`
+	InstalledSHA256       string   `json:"installed_sha256,omitempty"`
+	UpToDate              bool     `json:"up_to_date"`
+	DriftedFiles          []string `json:"drifted_files,omitempty"`
 }
 
 func DefaultHerdrDir() string {
@@ -263,6 +269,10 @@ func Status(herdrDir string) ModStatus {
 			st.CompatAlias = true
 		}
 	}
+	if _, err := os.Stat(filepath.Join(herdrDir, "mods", HarnessesModName, "main.js")); err == nil {
+		st.HarnessesModInstalled = true
+	}
+	st.DockedLayouts = findDockedLayouts(filepath.Join(herdrDir, "layouts"))
 	if b, err := os.ReadFile(filepath.Join(herdrDir, "keys.json")); err == nil {
 		var keys map[string]any
 		if json.Unmarshal(b, &keys) == nil {
@@ -277,8 +287,84 @@ func Status(herdrDir string) ModStatus {
 	return st
 }
 
-// InstallMod installs `livery-launcher` into Herdr's mods directory from the embedded assets
-// (verifying the bundled SHA-256 checksum and recording `.livery-mod.json`),
+func bundleManifestFor(modName string) (ModManifest, error) {
+	files := make(map[string]string, len(bundledFiles))
+	var lines []string
+	sorted := append([]string(nil), bundledFiles...)
+	sort.Strings(sorted)
+	for _, name := range sorted {
+		b, err := EmbeddedModFS.ReadFile("mods/" + modName + "/" + name)
+		if err != nil {
+			return ModManifest{}, err
+		}
+		sum := sha256.Sum256(b)
+		h := hex.EncodeToString(sum[:])
+		files[name] = h
+		lines = append(lines, h+"  "+name+"\n")
+	}
+	bundleSum := sha256.Sum256([]byte(strings.Join(lines, "")))
+	return ModManifest{
+		Mod:          modName,
+		Version:      version.Version,
+		BundleSHA256: hex.EncodeToString(bundleSum[:]),
+		Files:        files,
+	}, nil
+}
+
+func installEmbeddedModDir(modsDir, modName string, opts InstallOptions) error {
+	dst := filepath.Join(modsDir, modName)
+	manifest, err := bundleManifestFor(modName)
+	if err != nil {
+		return err
+	}
+	if opts.Symlink {
+		if opts.RepoRoot == "" {
+			return fmt.Errorf("--symlink requires a livery repo root")
+		}
+		src := filepath.Join(opts.RepoRoot, "internal", "herdr", "mods", modName)
+		if _, err := os.Stat(filepath.Join(src, "main.js")); err != nil {
+			return fmt.Errorf("source mod not found at %s", src)
+		}
+		_ = os.RemoveAll(dst)
+		return os.Symlink(src, dst)
+	}
+	if lst, err := os.Lstat(dst); err == nil && lst.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(dst)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(EmbeddedModFS, "mods/"+modName)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		b, err := EmbeddedModFS.ReadFile("mods/" + modName + "/" + ent.Name())
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dst, ent.Name()), b, 0o644); err != nil {
+			return err
+		}
+	}
+	gotSHA, _, err := ComputeDirChecksum(dst)
+	if err != nil {
+		return err
+	}
+	if gotSHA != manifest.BundleSHA256 {
+		return fmt.Errorf("installed mod %s checksum mismatch: got %s want %s", modName, gotSHA, manifest.BundleSHA256)
+	}
+	manifest.InstalledAt = time.Now().UTC().Format(time.RFC3339)
+	mb, _ := json.MarshalIndent(manifest, "", "  ")
+	_ = os.WriteFile(filepath.Join(dst, ManifestFile), append(mb, '\n'), 0o644)
+	return nil
+}
+
+// InstallMod installs `livery-launcher` and `livery-harnesses` into Herdr's mods directory from
+// the embedded assets (verifying SHA-256 checksums and recording `.livery-mod.json`),
 // or symlinks to the repo tree when Symlink=true.
 func InstallMod(opts InstallOptions) (ModStatus, error) {
 	herdrDir := opts.HerdrDir
@@ -289,59 +375,11 @@ func InstallMod(opts InstallOptions) (ModStatus, error) {
 	if err := os.MkdirAll(modsDir, 0o755); err != nil {
 		return ModStatus{}, err
 	}
-	dst := filepath.Join(modsDir, ModName)
 
-	manifest, err := BundleManifest()
-	if err != nil {
-		return ModStatus{}, err
-	}
-
-	if opts.Symlink {
-		if opts.RepoRoot == "" {
-			return ModStatus{}, fmt.Errorf("--symlink requires a livery repo root")
-		}
-		src := filepath.Join(opts.RepoRoot, "internal", "herdr", "mods", ModName)
-		if _, err := os.Stat(filepath.Join(src, "main.js")); err != nil {
-			return ModStatus{}, fmt.Errorf("source mod not found at %s", src)
-		}
-		_ = os.RemoveAll(dst)
-		if err := os.Symlink(src, dst); err != nil {
+	for _, mn := range []string{ModName, HarnessesModName} {
+		if err := installEmbeddedModDir(modsDir, mn, opts); err != nil {
 			return ModStatus{}, err
 		}
-	} else {
-		if lst, err := os.Lstat(dst); err == nil && lst.Mode()&os.ModeSymlink != 0 {
-			_ = os.Remove(dst)
-		}
-		if err := os.MkdirAll(dst, 0o755); err != nil {
-			return ModStatus{}, err
-		}
-		entries, err := fs.ReadDir(EmbeddedModFS, "mods/"+ModName)
-		if err != nil {
-			return ModStatus{}, err
-		}
-		for _, ent := range entries {
-			if ent.IsDir() {
-				continue
-			}
-			b, err := EmbeddedModFS.ReadFile("mods/" + ModName + "/" + ent.Name())
-			if err != nil {
-				return ModStatus{}, err
-			}
-			if err := os.WriteFile(filepath.Join(dst, ent.Name()), b, 0o644); err != nil {
-				return ModStatus{}, err
-			}
-		}
-		// Verify installed files match bundled SHA-256 and stamp .livery-mod.json
-		gotSHA, _, err := ComputeDirChecksum(dst)
-		if err != nil {
-			return ModStatus{}, err
-		}
-		if gotSHA != manifest.BundleSHA256 {
-			return ModStatus{}, fmt.Errorf("installed mod checksum mismatch: got %s want %s", gotSHA, manifest.BundleSHA256)
-		}
-		manifest.InstalledAt = time.Now().UTC().Format(time.RFC3339)
-		mb, _ := json.MarshalIndent(manifest, "", "  ")
-		_ = os.WriteFile(filepath.Join(dst, ManifestFile), append(mb, '\n'), 0o644)
 	}
 
 	if opts.CompatAlias {
@@ -357,15 +395,22 @@ func InstallMod(opts InstallOptions) (ModStatus, error) {
 	}
 
 	if opts.UpdateKeys {
-		if err := updateHerdrKeys(filepath.Join(herdrDir, "keys.json"), "mod.open:"+ModName); err != nil {
+		if err := updateHerdrKeys(filepath.Join(herdrDir, "keys.json"), map[string]string{
+			DefaultBinding:   "mod.open:" + ModName,
+			HarnessesBinding: "mod.open:" + HarnessesModName,
+		}); err != nil {
 			return ModStatus{}, err
 		}
+	}
+
+	if opts.DockHarnesses {
+		_, _ = DockHarnessesInCustomLayouts(filepath.Join(herdrDir, "layouts"))
 	}
 
 	return Status(herdrDir), nil
 }
 
-func updateHerdrKeys(keysPath, action string) error {
+func updateHerdrKeys(keysPath string, bindings map[string]string) error {
 	doc := map[string]any{}
 	if b, err := os.ReadFile(keysPath); err == nil {
 		if err := json.Unmarshal(b, &doc); err != nil {
@@ -381,10 +426,24 @@ func updateHerdrKeys(keysPath, action string) error {
 		glob = map[string]any{}
 		doc["global"] = glob
 	}
-	if cur, _ := glob[DefaultBinding].(string); cur == action {
+	changed := false
+	for k, action := range bindings {
+		cur, has := glob[k].(string)
+		if k == DefaultBinding {
+			if cur != action {
+				glob[k] = action
+				changed = true
+			}
+		} else if !has || cur == "" || cur == action {
+			if cur != action {
+				glob[k] = action
+				changed = true
+			}
+		}
+	}
+	if !changed {
 		return nil
 	}
-	glob[DefaultBinding] = action
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
@@ -392,11 +451,198 @@ func updateHerdrKeys(keysPath, action string) error {
 	return os.WriteFile(keysPath, append(out, '\n'), 0o644)
 }
 
+var shippedHerdrLayouts = map[string]bool{
+	"main.json":      true,
+	"terminals.json": true,
+	"win98.json":     true,
+}
+
+func findDockedLayouts(layoutsDir string) []string {
+	entries, err := os.ReadDir(layoutsDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(layoutsDir, e.Name()))
+		if err == nil && strings.Contains(string(b), `"id": "`+DockBlockID+`"`) {
+			out = append(out, strings.TrimSuffix(e.Name(), ".json"))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// DockHarnessesInCustomLayouts idempotently inserts the `livery-dock` sidebar bar right above
+// `sidebar-footer` in custom (non-shipped) Herdr layout JSON files.
+func DockHarnessesInCustomLayouts(layoutsDir string) ([]string, error) {
+	entries, err := os.ReadDir(layoutsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var docked []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || shippedHerdrLayouts[e.Name()] {
+			continue
+		}
+		fullPath := filepath.Join(layoutsDir, e.Name())
+		// Follow symlink so edits write cleanly to the real layout file if symlinked
+		targetPath := fullPath
+		if resolved, err := filepath.EvalSymlinks(fullPath); err == nil {
+			targetPath = resolved
+		}
+		raw, err := os.ReadFile(targetPath)
+		if err != nil {
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			continue
+		}
+		if insertDockIntoSidebar(doc) {
+			bak := targetPath + ".livery.bak"
+			if _, statErr := os.Stat(bak); os.IsNotExist(statErr) {
+				_ = os.WriteFile(bak, raw, 0o644)
+			}
+			out, err := json.MarshalIndent(doc, "", "  ")
+			if err != nil {
+				return docked, err
+			}
+			if err := os.WriteFile(targetPath, append(out, '\n'), 0o644); err != nil {
+				return docked, err
+			}
+		}
+		if hasDockBlock(doc) {
+			docked = append(docked, strings.TrimSuffix(e.Name(), ".json"))
+		}
+	}
+	sort.Strings(docked)
+	return docked, nil
+}
+
+func hasDockBlock(node map[string]any) bool {
+	if node == nil {
+		return false
+	}
+	if node["id"] == DockBlockID {
+		return true
+	}
+	children, _ := node["children"].([]any)
+	for _, raw := range children {
+		if child, ok := raw.(map[string]any); ok && hasDockBlock(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func insertDockIntoSidebar(root map[string]any) bool {
+	if hasDockBlock(root) {
+		return false
+	}
+	sidebar := findLayoutMapNode(root, "sidebar")
+	if sidebar == nil {
+		return false
+	}
+	children, ok := sidebar["children"].([]any)
+	if !ok {
+		return false
+	}
+	dockBlock := map[string]any{
+		"id":   DockBlockID,
+		"type": "block",
+		"content": map[string]any{
+			"mod":   HarnessesModName,
+			"props": map[string]any{"dock": true},
+		},
+		"size": map[string]any{"px": 34},
+	}
+	insertAt := len(children)
+	for i, raw := range children {
+		if child, ok := raw.(map[string]any); ok && child["id"] == "sidebar-footer" {
+			insertAt = i
+			break
+		}
+	}
+	next := make([]any, 0, len(children)+1)
+	next = append(next, children[:insertAt]...)
+	next = append(next, dockBlock)
+	next = append(next, children[insertAt:]...)
+	sidebar["children"] = next
+	return true
+}
+
+func removeDockFromLayouts(layoutsDir string) {
+	entries, err := os.ReadDir(layoutsDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || shippedHerdrLayouts[e.Name()] {
+			continue
+		}
+		targetPath := filepath.Join(layoutsDir, e.Name())
+		if resolved, err := filepath.EvalSymlinks(targetPath); err == nil {
+			targetPath = resolved
+		}
+		raw, err := os.ReadFile(targetPath)
+		if err != nil {
+			continue
+		}
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) != nil || !hasDockBlock(doc) {
+			continue
+		}
+		sidebar := findLayoutMapNode(doc, "sidebar")
+		if sidebar == nil {
+			continue
+		}
+		children, _ := sidebar["children"].([]any)
+		var kept []any
+		for _, ch := range children {
+			if cm, ok := ch.(map[string]any); ok && cm["id"] == DockBlockID {
+				continue
+			}
+			kept = append(kept, ch)
+		}
+		sidebar["children"] = kept
+		if out, err := json.MarshalIndent(doc, "", "  "); err == nil {
+			_ = os.WriteFile(targetPath, append(out, '\n'), 0o644)
+		}
+	}
+}
+
+func findLayoutMapNode(node map[string]any, id string) map[string]any {
+	if node == nil {
+		return nil
+	}
+	if node["id"] == id {
+		return node
+	}
+	children, _ := node["children"].([]any)
+	for _, raw := range children {
+		if child, ok := raw.(map[string]any); ok {
+			if found := findLayoutMapNode(child, id); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
 func UninstallMod(herdrDir string) error {
 	if herdrDir == "" {
 		herdrDir = DefaultHerdrDir()
 	}
 	modsDir := filepath.Join(herdrDir, "mods")
+	removeDockFromLayouts(filepath.Join(herdrDir, "layouts"))
+	_ = os.RemoveAll(filepath.Join(modsDir, HarnessesModName))
 	dst := filepath.Join(modsDir, ModName)
 	if err := os.RemoveAll(dst); err != nil {
 		return err

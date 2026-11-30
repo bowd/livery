@@ -1,0 +1,10 @@
+{
+  "place": "none",
+  "title": "Fleet Harnesses",
+  "focusable": true,
+  "overlay": {
+    "kind": "window",
+    "width": 520,
+    "height": 540
+  }
+}
