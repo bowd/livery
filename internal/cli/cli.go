@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -149,7 +150,7 @@ Fleet & repo control plane:
   liv secrets <status|sync|import-t3> cross-host secret parity & stdin sync
 
 Environments & Herdr mod:
-  liv harnesses [status|update]       check or update harness CLIs (claude, codex, agy, opencode) across all servers
+  liv harnesses [status|update|agents|restart] check/update harness CLIs & restart stale running Herdr agents
   liv install <harness...|all>        install harness CLIs (agy, claude, codex, opencode) locally or with --target/--all
   liv env <discover|probe|add|remove|bootstrap>
   liv herdr <status|install-mod|check-mod|checksum|export-mod|uninstall-mod>
@@ -1652,7 +1653,177 @@ func cmdHarnesses(args []string) int {
 		case "update", "upgrade":
 			sub = "update"
 			rest = args[1:]
+		case "agents", "running", "stale":
+			sub = "agents"
+			rest = args[1:]
+		case "restart":
+			sub = "restart"
+			rest = args[1:]
 		}
+	}
+
+	if sub == "agents" {
+		fs := flag.NewFlagSet("harnesses agents", flag.ContinueOnError)
+		showAll := fs.Bool("all", false, "show up-to-date running agents too")
+		jsonOut := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		latest := fleet.FetchLatestHarnessVersions(ctx)
+		agents := fleet.CheckRunningAgents(ctx, latest)
+		if *jsonOut {
+			b, _ := json.MarshalIndent(agents, "", "  ")
+			fmt.Println(string(b))
+			return 0
+		}
+		stale := 0
+		for _, a := range agents {
+			if a.Stale {
+				stale++
+			}
+			if !*showAll && !a.Stale && a.Scheduled == nil {
+				continue
+			}
+			mark := "✓"
+			if a.Stale {
+				mark = "↻"
+			}
+			schedNote := ""
+			if a.Scheduled != nil {
+				schedNote = fmt.Sprintf("  [%s: %s]", a.Scheduled.Status, a.Scheduled.Message)
+			}
+			verInfo := a.RunningVersion
+			if a.Reason != "" {
+				verInfo = a.Reason
+			}
+			fmt.Printf("  %s %-22s %-8s %-8s %-26s %s%s\n", mark, a.Address, a.Harness, a.State, a.Where, verInfo, schedNote)
+		}
+		fmt.Printf("\nRunning agents: %d total, %d on old harness binaries.\n", len(agents), stale)
+		if stale > 0 {
+			fmt.Println("Run `liv harnesses restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
+		}
+		return 0
+	}
+
+	if sub == "restart" {
+		fs := flag.NewFlagSet("harnesses restart", flag.ContinueOnError)
+		force := fs.Bool("force", false, "interrupt and restart immediately even if agent is working")
+		detach := fs.Bool("detach", false, "schedule background idle-poller and return immediately")
+		worker := fs.Bool("worker", false, "internal detached worker mode")
+		cancelFlag := fs.Bool("cancel", false, "cancel scheduled restart(s) for <address|all>")
+		poll := fs.Duration("poll", 3*time.Second, "poll interval while waiting for idle")
+		timeout := fs.Duration("timeout", 30*time.Minute, "max time to wait for idle before giving up")
+		jsonOut := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		targets := fs.Args()
+		if *cancelFlag {
+			if len(targets) == 0 {
+				targets = []string{"all"}
+			}
+			n := 0
+			for _, addr := range targets {
+				n += fleet.CancelScheduledRestart(addr)
+			}
+			if *jsonOut {
+				b, _ := json.MarshalIndent(map[string]any{"canceled": n}, "", "  ")
+				fmt.Println(string(b))
+			} else {
+				fmt.Printf("Canceled %d scheduled restart(s).\n", n)
+			}
+			return 0
+		}
+		if len(targets) == 0 {
+			fmt.Fprintln(os.Stderr, "usage: liv harnesses restart [--force] [--detach] [--cancel] <address...|all-stale>")
+			return 2
+		}
+
+		// Expand "all-stale" / "all" to current stale running agents
+		var addrs []string
+		seen := map[string]bool{}
+		for _, a := range targets {
+			if a == "all-stale" || a == "all" {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				agents := fleet.CheckRunningAgents(ctx, nil)
+				cancel()
+				for _, ag := range agents {
+					if (a == "all" || ag.Stale) && !seen[ag.Address] {
+						seen[ag.Address] = true
+						addrs = append(addrs, ag.Address)
+					}
+				}
+			} else if !seen[a] {
+				seen[a] = true
+				addrs = append(addrs, a)
+			}
+		}
+		if len(addrs) == 0 {
+			if *jsonOut {
+				fmt.Println(`{"restarts":[],"count":0}`)
+			} else {
+				fmt.Println("No stale running agents to restart.")
+			}
+			return 0
+		}
+
+		opts := fleet.RestartOptions{
+			Force:        *force,
+			PollInterval: *poll,
+			Timeout:      *timeout,
+		}
+		if *detach && !*worker {
+			var scheduled []*fleet.ScheduledRestart
+			rc := 0
+			for _, addr := range addrs {
+				sr, err := fleet.SpawnDetachedRestart(addr, opts)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "liv harnesses restart %s: %v\n", addr, err)
+					rc = 1
+					continue
+				}
+				scheduled = append(scheduled, sr)
+			}
+			if *jsonOut {
+				b, _ := json.MarshalIndent(map[string]any{"restarts": scheduled, "count": len(scheduled)}, "", "  ")
+				fmt.Println(string(b))
+			} else {
+				for _, sr := range scheduled {
+					fmt.Printf("  ↻ %-22s scheduled (%s, pid %d)\n", sr.Address, sr.Mode, sr.WorkerPID)
+				}
+			}
+			return rc
+		}
+
+		// Synchronous / worker execution
+		var results []*fleet.ScheduledRestart
+		rc := 0
+		for _, addr := range addrs {
+			if !*worker {
+				fleet.CancelScheduledRestart(addr)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), *timeout+2*time.Minute)
+			sr, err := fleet.RestartAgent(ctx, addr, opts)
+			cancel()
+			if sr != nil {
+				results = append(results, sr)
+			}
+			if err != nil {
+				if !*jsonOut {
+					fmt.Fprintf(os.Stderr, "  ✗ %-22s %v\n", addr, err)
+				}
+				rc = 1
+			} else if !*jsonOut {
+				fmt.Printf("  ✓ %-22s %s (%s)\n", sr.Address, sr.Message, sr.ResumeCmd)
+			}
+		}
+		if *jsonOut {
+			b, _ := json.MarshalIndent(map[string]any{"restarts": results, "count": len(results)}, "", "  ")
+			fmt.Println(string(b))
+		}
+		return rc
 	}
 
 	fs := flag.NewFlagSet("harnesses "+sub, flag.ContinueOnError)
@@ -1733,7 +1904,24 @@ func cmdHarnesses(args []string) int {
 		if rep.UnreachableTargets > 0 {
 			fmt.Printf(", %d unreachable", rep.UnreachableTargets)
 		}
+		if rep.StaleAgentsCount > 0 {
+			fmt.Printf(", %d stale running agent(s)", rep.StaleAgentsCount)
+		}
 		fmt.Println()
+		if rep.StaleAgentsCount > 0 {
+			fmt.Println("\nRunning agents on older harness binaries:")
+			for _, a := range rep.RunningAgents {
+				if !a.Stale && a.Scheduled == nil {
+					continue
+				}
+				schedNote := ""
+				if a.Scheduled != nil {
+					schedNote = fmt.Sprintf("  [%s]", a.Scheduled.Status)
+				}
+				fmt.Printf("  ↻ %-22s %-8s %-8s %-26s %s%s\n", a.Address, a.Harness, a.State, a.Where, a.Reason, schedNote)
+			}
+			fmt.Println("Run `liv harnesses restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
+		}
 		if rep.ActionNeeded > 0 {
 			fmt.Println("Run `liv harnesses update` (or click Update in Herdr) to update all servers.")
 		}

@@ -185,6 +185,9 @@ type FleetHarnessReport struct {
 	TotalOutdated      int                   `json:"total_outdated"`
 	TotalMissing       int                   `json:"total_missing"`
 	ActionNeeded       int                   `json:"action_needed"`
+	RunningAgents      []RunningAgent        `json:"running_agents,omitempty"`
+	StaleAgentsCount   int                   `json:"stale_agents_count"`
+	ScheduledCount     int                   `json:"scheduled_restarts_count"`
 }
 
 func probeHarnessesOnTarget(t *model.Target, harnesses []string) (bool, map[string][2]string, string) {
@@ -358,6 +361,17 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 		rep.Targets = append(rep.Targets, tr)
 	}
 	rep.ActionNeeded = rep.TotalOutdated + rep.TotalMissing
+	agentsCtx, agentsCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer agentsCancel()
+	rep.RunningAgents = CheckRunningAgents(agentsCtx, latest)
+	for _, ra := range rep.RunningAgents {
+		if ra.Stale {
+			rep.StaleAgentsCount++
+		}
+		if ra.Scheduled != nil && (ra.Scheduled.Status == "waiting_idle" || ra.Scheduled.Status == "restarting") {
+			rep.ScheduledCount++
+		}
+	}
 	return rep
 }
 
