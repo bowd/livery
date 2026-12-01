@@ -1779,7 +1779,10 @@ func cmdHarnesses(args []string) int {
 		if *detach && !*worker {
 			var scheduled []*fleet.ScheduledRestart
 			rc := 0
-			for _, addr := range addrs {
+			for i, addr := range addrs {
+				if i > 0 {
+					time.Sleep(400 * time.Millisecond)
+				}
 				sr, err := fleet.SpawnDetachedRestart(addr, opts)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "liv harnesses restart %s: %v\n", addr, err)

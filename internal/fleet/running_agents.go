@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,12 +34,14 @@ type RunningAgent struct {
 	LatestVersion    string            `json:"latest_version,omitempty"`
 	Stale            bool              `json:"stale"`
 	Reason           string            `json:"reason,omitempty"`
+	SessionID        string            `json:"session_id,omitempty"`
 	ResumeCmd        string            `json:"resume_cmd,omitempty"`
 	Scheduled        *ScheduledRestart `json:"scheduled,omitempty"`
 }
 
 type ScheduledRestart struct {
 	Address     string `json:"address"`
+	NewAddress  string `json:"new_address,omitempty"`
 	Harness     string `json:"harness,omitempty"`
 	Where       string `json:"where,omitempty"`
 	Mode        string `json:"mode"`   // wait-idle | force
@@ -46,6 +49,7 @@ type ScheduledRestart struct {
 	WorkerPID   int    `json:"worker_pid,omitempty"`
 	ScheduledAt string `json:"scheduled_at"`
 	UpdatedAt   string `json:"updated_at"`
+	SessionID   string `json:"session_id,omitempty"`
 	ResumeCmd   string `json:"resume_cmd,omitempty"`
 	Message     string `json:"message,omitempty"`
 }
@@ -234,13 +238,19 @@ type hcListOut struct {
 }
 
 type hcGetOut struct {
-	Address    string            `json:"address"`
-	Argv       []string          `json:"argv"`
-	CWD        string            `json:"cwd"`
-	State      string            `json:"state"`
-	Title      string            `json:"title"`
-	Labels     map[string]string `json:"labels"`
-	Foreground *struct {
+	Address       string            `json:"address"`
+	Argv          []string          `json:"argv"`
+	CWD           string            `json:"cwd"`
+	State         string            `json:"state"`
+	Title         string            `json:"title"`
+	PID           int               `json:"pid"`
+	Parent        string            `json:"parent"`
+	Name          string            `json:"name"`
+	DieWithParent bool              `json:"die_with_parent"`
+	Notify        bool              `json:"notify"`
+	Keep          bool              `json:"keep"`
+	Labels        map[string]string `json:"labels"`
+	Foreground    *struct {
 		Argv []string `json:"argv"`
 		CWD  string   `json:"cwd"`
 		Name string   `json:"name"`
@@ -277,9 +287,10 @@ type binMeta struct {
 }
 
 type procMeta struct {
-	Exe   string
-	AgeS  int64
-	Start int64
+	Exe       string
+	AgeS      int64
+	Start     int64
+	SessionID string
 }
 
 func probeMachineProcs(ctx context.Context, hcBin, machine string, pids []int) machineProcProbe {
@@ -338,19 +349,68 @@ for h in claude codex agy opencode; do
     printf 'BIN|%%s|%%s|%%s|%%s|%%s\n' "$h" "$B" "$R" "$M" "$V"
   fi
 done
+find_claude_session() {
+  pid="$1"
+  for sf in "$HOME/.claude/sessions/$pid.json" "$HOME"/.local/share/agent-config/homes/claude/*/sessions/"$pid.json"; do
+    if [ -f "$sf" ]; then
+      s=$(sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -n 1 || true)
+      if [ -n "$s" ]; then
+        printf '%%s\n' "$s"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
 if [ -n %q ]; then
   if [ "$OS" = "linux" ]; then
     for pid in %s; do
       exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
       age=$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
       printf 'PROC|%%s|%%s|%%s\n' "$pid" "$age" "$exe"
+      sess=$(find_claude_session "$pid" || true)
+      if [ -z "$sess" ] && [ -d "/proc/$pid/fd" ]; then
+        for fd in "/proc/$pid/fd"/*; do
+          t=$(readlink "$fd" 2>/dev/null || true)
+          case "$t" in
+            */antigravity-cli/conversations/*.db*|*/antigravity-cli/brain/*)
+              sess=$(printf '%%s\n' "$t" | sed -nE 's|.*/(conversations|brain)/([0-9a-fA-F-]{32,36}).*|\2|p' | head -n 1 || true)
+              [ -n "$sess" ] && break ;;
+            */sessions/*rollout-*.jsonl)
+              sess=$(printf '%%s\n' "$t" | sed -nE 's|.*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$|\1|p' | head -n 1 || true)
+              [ -n "$sess" ] && break ;;
+          esac
+        done
+      fi
+      [ -n "$sess" ] && printf 'SESS|%%s|%%s\n' "$pid" "$sess"
     done
   else
-    # macOS: batch lsof for txt paths + ps elapsed time
+    # macOS: batch lsof for txt paths + open session/conversation files + ps elapsed time
     for pid in %s; do
       et=$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ' || true)
       exe=$(lsof -a -p "$pid" -d txt -Fn 2>/dev/null | awk '/^n/ { p=substr($0,2); if (p ~ /(claude|codex|agy|opencode)/ && p !~ /\.(dylib|so|node|sqlite|db|lock)/) { print p; exit } }' || true)
       printf 'PROCMAC|%%s|%%s|%%s\n' "$pid" "$et" "$exe"
+      sess=$(find_claude_session "$pid" || true)
+      if [ -z "$sess" ]; then
+        sess=$(lsof -a -p "$pid" -Fn 2>/dev/null | awk '/^n/ {
+          p=substr($0,2);
+          if (index(p, "antigravity-cli/conversations/") > 0 || index(p, "antigravity-cli/brain/") > 0) {
+            s=p;
+            sub(/.*antigravity-cli\/(conversations|brain)\//, "", s);
+            sub(/(\.db.*|\/.*)$/, "", s);
+            if (length(s) >= 32 && s ~ /^[0-9a-fA-F-]+$/) { print s; exit }
+          }
+          if (index(p, "rollout-") > 0 && p ~ /\.jsonl$/) {
+            s=p;
+            sub(/\.jsonl$/, "", s);
+            if (length(s) >= 36) {
+              u=substr(s, length(s)-35);
+              if (u ~ /^[0-9a-fA-F-]+$/) { print u; exit }
+            }
+          }
+        }' || true)
+      fi
+      [ -n "$sess" ] && printf 'SESS|%%s|%%s\n' "$pid" "$sess"
     done
   fi
 fi
@@ -405,7 +465,24 @@ fi
 			if len(parts) == 4 {
 				pid, _ := strconv.Atoi(parts[1])
 				age := parsePSEtime(parts[2])
-				res.Procs[pid] = procMeta{Exe: parts[3], AgeS: age, Start: nowEpoch - age}
+				pm := res.Procs[pid]
+				pm.Exe = parts[3]
+				pm.AgeS = age
+				pm.Start = nowEpoch - age
+				res.Procs[pid] = pm
+			}
+			continue
+		}
+		if strings.HasPrefix(ln, "SESS|") {
+			parts := strings.SplitN(ln, "|", 3)
+			if len(parts) == 3 {
+				pid, _ := strconv.Atoi(parts[1])
+				sess := strings.TrimSpace(parts[2])
+				if pid > 0 && sess != "" {
+					pm := res.Procs[pid]
+					pm.SessionID = sess
+					res.Procs[pid] = pm
+				}
 			}
 		}
 	}
@@ -497,12 +574,129 @@ func shellQuoteArg(s string) string {
 	return s
 }
 
-// BuildResumeCommand constructs an in-place shell command that restarts the agent in the same CWD
-// preserving its Livery profile (if used), permission/model flags, and resuming the conversation.
-func BuildResumeCommand(harness string, termArgv, fgArgv []string, termCWD, fgCWD string) string {
+var (
+	ansiEscapeRe     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	claudeExitSessRe = regexp.MustCompile(`claude(?:\s+[^\n\r]*?)?\s+(?:--resume|-r)(?:=|\s+)([A-Za-z0-9][A-Za-z0-9._-]{7,})`)
+	codexExitUUIDRe  = regexp.MustCompile(`codex(?:\s+[^\n\r]*?)?\s+resume\s+([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
+	codexExitAnyRe   = regexp.MustCompile(`To continue this session,\s*run:?\s*(?:\r?\n\s*)?codex(?:\s+[^\n\r]*?)?\s+resume\s+([A-Za-z0-9][A-Za-z0-9._-]{7,})`)
+	agyExitSessRe    = regexp.MustCompile(`agy(?:\s+[^\n\r]*?)?\s+(?:--conversation|--resume|-r)(?:=|\s+)([A-Za-z0-9][A-Za-z0-9._-]{7,})`)
+	openCodeExitRe   = regexp.MustCompile(`opencode(?:\s+[^\n\r]*?)?\s+(?:--session|-s)(?:=|\s+)([A-Za-z0-9][A-Za-z0-9._-]{7,})`)
+)
+
+func stripANSI(s string) string {
+	return ansiEscapeRe.ReplaceAllString(s, "")
+}
+
+func lastSubmatch(re *regexp.Regexp, s string) string {
+	all := re.FindAllStringSubmatch(s, -1)
+	for i := len(all) - 1; i >= 0; i-- {
+		if len(all[i]) > 1 {
+			v := strings.TrimSpace(all[i][1])
+			if v != "" && !strings.HasPrefix(v, "-") {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// ParseExitBannerSessionID extracts the exact session/conversation ID printed by a harness
+// when it exits cleanly (e.g. `claude --resume <uuid>`, `codex resume <uuid>`, `agy --conversation=<uuid>`).
+func ParseExitBannerSessionID(harness, screenText string) string {
+	clean := stripANSI(screenText)
+	switch harness {
+	case "claude":
+		return lastSubmatch(claudeExitSessRe, clean)
+	case "codex":
+		if id := lastSubmatch(codexExitUUIDRe, clean); id != "" {
+			return id
+		}
+		return lastSubmatch(codexExitAnyRe, clean)
+	case "agy":
+		return lastSubmatch(agyExitSessRe, clean)
+	case "opencode":
+		return lastSubmatch(openCodeExitRe, clean)
+	}
+	return ""
+}
+
+// splitFlagValue parses either `--flag=value` or `--flag value`, returning (flag, val, consumedNext, hasVal).
+func splitFlagValue(argv []string, i int) (flagName, val string, consumedNext, hasVal bool) {
+	a := argv[i]
+	if eq := strings.IndexByte(a, '='); eq > 0 {
+		return a[:eq], a[eq+1:], false, true
+	}
+	if i+1 < len(argv) {
+		return a, argv[i+1], true, true
+	}
+	return a, "", false, false
+}
+
+// ExtractArgvSessionID extracts an explicit session/conversation ID from a harness's argv if present.
+func ExtractArgvSessionID(harness string, fgArgv []string) string {
+	switch harness {
+	case "claude":
+		for i := 1; i < len(fgArgv); i++ {
+			f, v, next, ok := splitFlagValue(fgArgv, i)
+			if (f == "--resume" || f == "-r" || f == "--session-id") && ok && v != "" && !strings.HasPrefix(v, "-") {
+				return v
+			}
+			if next && (f == "--permission-mode" || f == "--model" || f == "--effort" || f == "--agent" || f == "--add-dir" || f == "--mcp-config") {
+				i++
+			}
+		}
+	case "codex":
+		for i := 1; i < len(fgArgv); i++ {
+			if fgArgv[i] == "resume" {
+				for j := i + 1; j < len(fgArgv); j++ {
+					tok := fgArgv[j]
+					if strings.HasPrefix(tok, "-") {
+						if (tok == "-m" || tok == "--model" || tok == "-c" || tok == "--config" || tok == "-s" || tok == "--sandbox" || tok == "-a" || tok == "--ask-for-approval" || tok == "-C" || tok == "--cd" || tok == "-p" || tok == "--profile") && j+1 < len(fgArgv) {
+							j++
+						}
+						continue
+					}
+					return tok
+				}
+				break
+			}
+		}
+	case "agy":
+		for i := 1; i < len(fgArgv); i++ {
+			f, v, next, ok := splitFlagValue(fgArgv, i)
+			if (f == "--conversation" || f == "--resume" || f == "-r") && ok && v != "" && !strings.HasPrefix(v, "-") {
+				return v
+			}
+			if next && (f == "--mode" || f == "--model" || f == "--effort" || f == "--agent" || f == "--project" || f == "--add-dir") {
+				i++
+			}
+		}
+	case "opencode":
+		for i := 1; i < len(fgArgv); i++ {
+			f, v, next, ok := splitFlagValue(fgArgv, i)
+			if (f == "--session" || f == "-s") && ok && v != "" && !strings.HasPrefix(v, "-") {
+				return v
+			}
+			if next && (f == "--model" || f == "-m") {
+				i++
+			}
+		}
+	}
+	return ""
+}
+
+func isLiveryInjectedCodexConfig(kv string) bool {
+	return strings.HasPrefix(kv, "model_provider=") ||
+		strings.HasPrefix(kv, "model_providers.") ||
+		strings.HasPrefix(kv, "shell_environment_policy.")
+}
+
+// BuildResumeArgv constructs the argv slice to relaunch the harness preserving its Livery profile,
+// permission/model flags, and resuming the exact sessionID when known (or --continue / resume --last).
+func BuildResumeArgv(harness string, termArgv, fgArgv []string, sessionID string) []string {
 	var base []string
 
-	// 1. Check if terminal originally started via `liv <harness> <profile>`
+	// 1. Check if terminal originally started via `liv <harness> <profile>` (directly or inside sh -c / fish -lic)
 	for i := 0; i+2 < len(termArgv); i++ {
 		if filepath.Base(termArgv[i]) == "liv" && launcher.NormalizeHarnessName(termArgv[i+1]) == harness {
 			base = []string{"liv", harness, termArgv[i+2]}
@@ -512,16 +706,43 @@ func BuildResumeCommand(harness string, termArgv, fgArgv []string, termCWD, fgCW
 			break
 		}
 	}
+	if len(base) == 0 {
+		for _, tok := range termArgv {
+			if !strings.Contains(tok, "liv") {
+				continue
+			}
+			fields := strings.Fields(tok)
+			for i := 0; i+2 < len(fields); i++ {
+				if filepath.Base(fields[i]) == "liv" && launcher.NormalizeHarnessName(fields[i+1]) == harness {
+					prof := strings.Trim(fields[i+2], `"' ;&|`)
+					if prof != "" && !strings.HasPrefix(prof, "-") {
+						base = []string{"liv", harness, prof}
+						if harness == "codex" {
+							base = append(base, "--no-daemon")
+						}
+						break
+					}
+				}
+			}
+			if len(base) > 0 {
+				break
+			}
+		}
+	}
 	// 2. Otherwise inspect fgArgv for Livery shadow home markers (e.g. homes/claude/claude-gateway)
 	if len(base) == 0 {
 		for _, a := range fgArgv {
-			if harness == "claude" && strings.Contains(a, "/homes/claude/") {
-				if idx := strings.Index(a, "/homes/claude/"); idx >= 0 {
-					rest := a[idx+len("/homes/claude/"):]
+			marker := "/homes/" + harness + "/"
+			if strings.Contains(a, marker) {
+				if idx := strings.Index(a, marker); idx >= 0 {
+					rest := a[idx+len(marker):]
 					id := strings.SplitN(rest, "/", 2)[0]
-					prof := strings.TrimPrefix(id, "claude-")
+					prof := strings.TrimPrefix(id, harness+"-")
 					if prof != "" {
-						base = []string{"liv", "claude", prof}
+						base = []string{"liv", harness, prof}
+						if harness == "codex" {
+							base = append(base, "--no-daemon")
+						}
 						break
 					}
 				}
@@ -542,98 +763,146 @@ func BuildResumeCommand(harness string, termArgv, fgArgv []string, termCWD, fgCW
 		}
 	}
 
-	// Preserve key user flags & explicit session resume IDs from fgArgv
+	resolvedSession := strings.TrimSpace(sessionID)
+	if resolvedSession == "" {
+		resolvedSession = ExtractArgvSessionID(harness, fgArgv)
+	}
+
+	// Preserve key user flags from fgArgv (supporting both `--flag value` and `--flag=value`)
 	var extra []string
-	hasResume := false
 	switch harness {
 	case "claude":
 		for i := 1; i < len(fgArgv); i++ {
-			a := fgArgv[i]
-			switch a {
+			f, v, next, ok := splitFlagValue(fgArgv, i)
+			switch f {
 			case "--dangerously-skip-permissions":
-				extra = append(extra, a)
-			case "--permission-mode", "--model":
-				if i+1 < len(fgArgv) {
-					extra = append(extra, a, fgArgv[i+1])
-					i++
+				extra = append(extra, f)
+			case "--permission-mode", "--model", "--effort", "--agent", "--add-dir":
+				if ok && v != "" {
+					extra = append(extra, f, v)
+					if next {
+						i++
+					}
 				}
-			case "--resume", "-r":
-				if i+1 < len(fgArgv) && !strings.HasPrefix(fgArgv[i+1], "-") {
-					extra = append(extra, "--resume", fgArgv[i+1])
-					hasResume = true
+			case "--resume", "-r", "--session-id":
+				if next && ok && !strings.HasPrefix(v, "-") {
 					i++
 				}
 			case "--continue", "-c":
-				extra = append(extra, "--continue")
-				hasResume = true
+				// Handled below so we never duplicate --continue alongside --resume <id>
 			}
 		}
-		if !hasResume {
+		if resolvedSession != "" {
+			extra = append(extra, "--resume", resolvedSession)
+		} else {
 			extra = append(extra, "--continue")
 		}
 
 	case "codex":
-		var resumeSub []string
 		for i := 1; i < len(fgArgv); i++ {
-			a := fgArgv[i]
-			switch a {
-			case "--dangerously-bypass-approvals-and-sandbox", "--full-auto":
-				extra = append(extra, a)
-			case "--model", "-m":
-				if i+1 < len(fgArgv) {
-					extra = append(extra, a, fgArgv[i+1])
-					i++
+			f, v, next, ok := splitFlagValue(fgArgv, i)
+			switch f {
+			case "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--search":
+				extra = append(extra, f)
+			case "--model", "-m", "--sandbox", "-s", "--ask-for-approval", "-a", "--add-dir":
+				if ok && v != "" {
+					extra = append(extra, f, v)
+					if next {
+						i++
+					}
 				}
-			case "resume":
-				if i+1 < len(fgArgv) {
-					resumeSub = []string{"resume", fgArgv[i+1]}
-					hasResume = true
-					i++
+			case "-c", "--config":
+				if ok && v != "" {
+					if !isLiveryInjectedCodexConfig(v) {
+						extra = append(extra, "-c", v)
+					}
+					if next {
+						i++
+					}
 				}
 			}
 		}
-		if hasResume {
-			extra = append(extra, resumeSub...)
+		if resolvedSession != "" {
+			extra = append(extra, "resume", resolvedSession)
 		} else {
 			extra = append(extra, "resume", "--last")
 		}
 
 	case "agy":
 		for i := 1; i < len(fgArgv); i++ {
-			a := fgArgv[i]
-			switch a {
+			f, v, next, ok := splitFlagValue(fgArgv, i)
+			switch f {
 			case "--dangerously-skip-permissions", "--sandbox":
-				extra = append(extra, a)
-			case "--mode", "--model", "--effort", "--agent", "--project":
-				if i+1 < len(fgArgv) {
-					extra = append(extra, a, fgArgv[i+1])
-					i++
+				extra = append(extra, f)
+			case "--mode", "--model", "--effort", "--agent", "--project", "--add-dir":
+				if ok && v != "" {
+					extra = append(extra, f, v)
+					if next {
+						i++
+					}
 				}
 			case "--conversation", "--resume", "-r":
-				if i+1 < len(fgArgv) && !strings.HasPrefix(fgArgv[i+1], "-") {
-					extra = append(extra, "--resume", fgArgv[i+1])
-					hasResume = true
+				if next && ok && !strings.HasPrefix(v, "-") {
 					i++
 				}
 			case "--continue", "-c":
-				extra = append(extra, "--continue")
-				hasResume = true
+				// Handled below
 			}
 		}
-		if !hasResume {
+		if resolvedSession != "" {
+			extra = append(extra, "--resume", resolvedSession)
+		} else {
 			extra = append(extra, "--continue")
 		}
 
 	case "opencode":
-		extra = append(extra, "--continue")
+		for i := 1; i < len(fgArgv); i++ {
+			f, v, next, ok := splitFlagValue(fgArgv, i)
+			switch f {
+			case "--auto":
+				extra = append(extra, f)
+			case "--model", "-m":
+				if ok && v != "" {
+					extra = append(extra, f, v)
+					if next {
+						i++
+					}
+				}
+			case "--session", "-s":
+				if next && ok && !strings.HasPrefix(v, "-") {
+					i++
+				}
+			case "--continue", "-c":
+				// Handled below
+			}
+		}
+		if resolvedSession != "" {
+			extra = append(extra, "--session", resolvedSession)
+		} else {
+			extra = append(extra, "--continue")
+		}
 	}
 
-	parts := append(base, extra...)
-	var q []string
-	for _, p := range parts {
+	return append(base, extra...)
+}
+
+func formatArgvShell(argv []string) string {
+	q := make([]string, 0, len(argv))
+	for _, p := range argv {
 		q = append(q, shellQuoteArg(p))
 	}
-	cmd := strings.Join(q, " ")
+	return strings.Join(q, " ")
+}
+
+// BuildResumeCommand constructs an in-place shell command that restarts the agent in the same CWD
+// preserving its Livery profile (if used), permission/model flags, and resuming the conversation.
+func BuildResumeCommand(harness string, termArgv, fgArgv []string, termCWD, fgCWD string) string {
+	return BuildResumeCommandWithSession(harness, termArgv, fgArgv, termCWD, fgCWD, "")
+}
+
+// BuildResumeCommandWithSession builds the shell resume command using an explicit sessionID when known.
+func BuildResumeCommandWithSession(harness string, termArgv, fgArgv []string, termCWD, fgCWD, sessionID string) string {
+	cmd := formatArgvShell(BuildResumeArgv(harness, termArgv, fgArgv, sessionID))
 	if fgCWD != "" && fgCWD != termCWD {
 		cmd = "cd " + shellQuoteArg(fgCWD) + " && " + cmd
 	}
@@ -753,7 +1022,11 @@ func CheckRunningAgents(ctx context.Context, latest map[string]string) []Running
 		if cwd == "" {
 			cwd = g.CWD
 		}
-		resumeCmd := BuildResumeCommand(h, g.Argv, g.Foreground.Argv, g.CWD, cwd)
+		sessID := pm.SessionID
+		if sessID == "" {
+			sessID = ExtractArgvSessionID(h, g.Foreground.Argv)
+		}
+		resumeCmd := BuildResumeCommandWithSession(h, g.Argv, g.Foreground.Argv, g.CWD, cwd, sessID)
 		ra := RunningAgent{
 			Address:          c.addr,
 			Machine:          c.machine,
@@ -769,6 +1042,7 @@ func CheckRunningAgents(ctx context.Context, latest map[string]string) []Running
 			LatestVersion:    latest[h],
 			Stale:            stale,
 			Reason:           reason,
+			SessionID:        sessID,
 			ResumeCmd:        resumeCmd,
 			Scheduled:        scheduled[c.addr],
 		}
@@ -835,7 +1109,16 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 	if cwd == "" {
 		cwd = g.CWD
 	}
-	resumeCmd := BuildResumeCommand(harness, g.Argv, g.Foreground.Argv, g.CWD, cwd)
+	machine, _, isRemote := strings.Cut(addr, "/")
+	if !isRemote {
+		machine = ""
+	}
+	preSessID := ExtractArgvSessionID(harness, g.Foreground.Argv)
+	if preSessID == "" && g.Foreground.PID > 0 {
+		pr := probeMachineProcs(ctx, hcBin, machine, []int{g.Foreground.PID})
+		preSessID = pr.Procs[g.Foreground.PID].SessionID
+	}
+	resumeCmd := BuildResumeCommandWithSession(harness, g.Argv, g.Foreground.Argv, g.CWD, cwd, preSessID)
 
 	sr := &ScheduledRestart{
 		Address:   addr,
@@ -844,6 +1127,7 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 		Mode:      mode,
 		Status:    "waiting_idle",
 		WorkerPID: os.Getpid(),
+		SessionID: preSessID,
 		ResumeCmd: resumeCmd,
 		Message:   "checking agent state",
 	}
@@ -887,12 +1171,27 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 		}
 	}
 
-	// Phase 2: Gracefully exit old harness back to shell
+	// Refresh CWD and pre-exit per-PID session ID right before exiting (handles sessions started/switched while waiting)
+	if g.Foreground.CWD != "" {
+		cwd = g.Foreground.CWD
+	}
+	oldPID := g.Foreground.PID
+	if oldPID > 0 {
+		pr := probeMachineProcs(ctx, hcBin, machine, []int{oldPID})
+		if s := pr.Procs[oldPID].SessionID; s != "" {
+			preSessID = s
+		}
+	}
+	if preSessID == "" {
+		preSessID = ExtractArgvSessionID(harness, g.Foreground.Argv)
+	}
+
+	// Phase 2: Gracefully exit old harness so it flushes state & prints its resume banner
 	sr.Status = "restarting"
+	sr.SessionID = preSessID
 	sr.Message = "exiting old harness process"
 	_ = UpsertScheduledRestart(sr)
 
-	oldPID := g.Foreground.PID
 	curState := ""
 	if g.Status != nil {
 		curState = g.Status.State
@@ -905,20 +1204,31 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 	switch harness {
 	case "claude", "agy":
 		_ = exec.CommandContext(ctx, hcBin, "send", addr, "/exit").Run()
-	case "codex", "opencode":
+	case "codex":
+		// Codex prompts "press Ctrl-C again to quit"; send two gentle Ctrl-Cs so it exits cleanly and prints `codex resume <uuid>`
+		_ = exec.CommandContext(ctx, hcBin, "keys", addr, "ctrl+c").Run()
+		time.Sleep(350 * time.Millisecond)
+		_ = exec.CommandContext(ctx, hcBin, "keys", addr, "ctrl+c").Run()
+	case "opencode":
 		_ = exec.CommandContext(ctx, hcBin, "keys", addr, "ctrl+c").Run()
 	}
 
 	droppedToShell := false
+	terminalFinished := false
 	shellPID := 0
-	for attempt := 0; attempt < 22; attempt++ {
+	for attempt := 0; attempt < 24; attempt++ {
 		time.Sleep(450 * time.Millisecond)
 		cur, err := hcGetTerminal(ctx, hcBin, addr)
-		if err != nil || cur.State != "live" {
+		if err != nil {
 			sr.Status = "failed"
-			sr.Message = "terminal closed instead of returning to shell"
+			sr.Message = "terminal vanished when exiting " + harness
 			_ = UpsertScheduledRestart(sr)
-			return sr, fmt.Errorf("%s closed when exiting %s", addr, harness)
+			return sr, fmt.Errorf("%s vanished when exiting %s", addr, harness)
+		}
+		if cur.State != "live" {
+			// Direct PID-1 terminal (no wrapping interactive shell): finished cleanly; we will read its banner & respawn it with resume!
+			terminalFinished = true
+			break
 		}
 		if cur.Foreground == nil || cur.Foreground.PID != oldPID {
 			droppedToShell = true
@@ -927,17 +1237,19 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 			}
 			break
 		}
-		// Escalate exit keystrokes gently if /exit or first ctrl+c didn't close the TUI
+		// Escalate exit keystrokes gently if initial exit didn't close the TUI
 		if attempt == 4 {
-			if harness == "agy" {
+			switch harness {
+			case "agy":
 				_ = exec.CommandContext(ctx, hcBin, "keys", addr, "ctrl+d", "ctrl+d").Run()
-			} else if harness == "claude" {
+			case "claude":
 				_ = exec.CommandContext(ctx, hcBin, "keys", addr, "ctrl+c", "ctrl+c").Run()
-			} else {
+			case "codex":
+				_ = exec.CommandContext(ctx, hcBin, "keys", addr, "ctrl+d").Run()
+			default:
 				_ = exec.CommandContext(ctx, hcBin, "keys", addr, "ctrl+d").Run()
 			}
 		} else if attempt == 12 && opts.Force && oldPID > 0 {
-			machine, _, isRemote := strings.Cut(addr, "/")
 			if isRemote {
 				_ = exec.CommandContext(ctx, hcBin, "exec", "--on", machine, "--", "kill", "-TERM", strconv.Itoa(oldPID)).Run()
 			} else {
@@ -945,37 +1257,169 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 			}
 		}
 	}
-	if !droppedToShell {
+	if !droppedToShell && !terminalFinished {
 		sr.Status = "failed"
 		sr.Message = fmt.Sprintf("old %s (pid %d) did not exit", harness, oldPID)
 		_ = UpsertScheduledRestart(sr)
 		return sr, fmt.Errorf("%s: old %s (pid %d) did not exit", addr, harness, oldPID)
 	}
 
-	// Phase 3: Relaunch in-place with updated binary & resume conversation
-	sr.Message = "relaunching on updated harness"
-	_ = UpsertScheduledRestart(sr)
-	time.Sleep(600 * time.Millisecond)
-
-	if err := exec.CommandContext(ctx, hcBin, "send", addr, resumeCmd).Run(); err != nil {
-		sr.Status = "failed"
-		sr.Message = "failed to send resume command: " + err.Error()
-		_ = UpsertScheduledRestart(sr)
-		return sr, err
+	// Phase 2.5: Read exit banner from terminal output to capture exact session/conversation UUID
+	time.Sleep(350 * time.Millisecond)
+	finalSessID := preSessID
+	if readOut, err := exec.CommandContext(ctx, hcBin, "read", addr, "--lines", "40").Output(); err == nil {
+		if bannerID := ParseExitBannerSessionID(harness, string(readOut)); bannerID != "" {
+			finalSessID = bannerID
+		}
 	}
+	resumeArgv := BuildResumeArgv(harness, g.Argv, g.Foreground.Argv, finalSessID)
+	resumeCmd = BuildResumeCommandWithSession(harness, g.Argv, g.Foreground.Argv, g.CWD, cwd, finalSessID)
+	sr.SessionID = finalSessID
+	sr.ResumeCmd = resumeCmd
 
-	// Confirm new agent process spawned
-	for i := 0; i < 8; i++ {
-		time.Sleep(500 * time.Millisecond)
-		if cur, err := hcGetTerminal(ctx, hcBin, addr); err == nil && cur.Foreground != nil && cur.Foreground.PID != shellPID && cur.Foreground.PID != oldPID {
-			break
+	resumeTag := "last"
+	if finalSessID != "" {
+		if len(finalSessID) > 8 {
+			resumeTag = finalSessID[:8]
+		} else {
+			resumeTag = finalSessID
 		}
 	}
 
+	// Phase 3: Relaunch with updated binary & resumed conversation
+	sr.Message = fmt.Sprintf("relaunching on updated %s (resume %s)", harness, resumeTag)
+	_ = UpsertScheduledRestart(sr)
+
+	if droppedToShell {
+		time.Sleep(300 * time.Millisecond)
+		if err := exec.CommandContext(ctx, hcBin, "send", addr, resumeCmd).Run(); err != nil {
+			sr.Status = "failed"
+			sr.Message = "failed to send resume command: " + err.Error()
+			_ = UpsertScheduledRestart(sr)
+			return sr, err
+		}
+
+		// Confirm new agent process spawned
+		for i := 0; i < 8; i++ {
+			time.Sleep(500 * time.Millisecond)
+			if cur, err := hcGetTerminal(ctx, hcBin, addr); err == nil && cur.Foreground != nil && cur.Foreground.PID != shellPID && cur.Foreground.PID != oldPID {
+				break
+			}
+		}
+
+		sr.Status = "done"
+		sr.Message = fmt.Sprintf("restarted on updated %s (resumed %s)", harness, resumeTag)
+		_ = UpsertScheduledRestart(sr)
+		return sr, nil
+	}
+
+	// Direct PID-1 terminal finished cleanly -> respawn wrapped in a persistent interactive shell so future restarts happen in-place!
+	newAddr, err := respawnFinishedTerminal(ctx, hcBin, addr, machine, g, cwd, resumeArgv)
+	if err != nil {
+		sr.Status = "failed"
+		sr.Message = "failed to respawn resumed terminal: " + err.Error()
+		_ = UpsertScheduledRestart(sr)
+		return sr, err
+	}
+	sr.NewAddress = newAddr
 	sr.Status = "done"
-	sr.Message = "restarted on updated " + harness
+	if newAddr != "" {
+		sr.Message = fmt.Sprintf("restarted as %s on updated %s (resumed %s)", newAddr, harness, resumeTag)
+	} else {
+		sr.Message = fmt.Sprintf("restarted in new tab on updated %s (resumed %s)", harness, resumeTag)
+	}
 	_ = UpsertScheduledRestart(sr)
 	return sr, nil
+}
+
+func findHerdrAppBinary() string {
+	if p, err := exec.LookPath("herdr-app"); err == nil {
+		return p
+	}
+	home, _ := os.UserHomeDir()
+	for _, c := range []string{
+		filepath.Join(home, ".local", "bin", "herdr-app"),
+		"/opt/homebrew/bin/herdr-app",
+		"/usr/local/bin/herdr-app",
+	} {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Mode().Perm()&0o111 != 0 {
+			return c
+		}
+	}
+	return ""
+}
+
+func respawnFinishedTerminal(ctx context.Context, hcBin, oldAddr, machine string, g *hcGetOut, cwd string, resumeArgv []string) (string, error) {
+	// If the finished terminal belonged to a Herdr UI space and herdr-app is available, reopen it as a tab in the same space
+	// (herdr-app tab.new automatically wraps argv in an interactive login shell so future restarts happen in-place).
+	if spaceID := strings.TrimSpace(g.Labels["herdr.space"]); spaceID != "" {
+		if appBin := findHerdrAppBinary(); appBin != "" {
+			argvJSON, _ := json.Marshal(resumeArgv)
+			args := []string{"do", "tab.new", "--space", spaceID, "--argv", string(argvJSON), "--focus", "false"}
+			if cwd != "" {
+				args = append(args, "--folder", cwd)
+			}
+			if g.Name != "" {
+				args = append(args, "--name", g.Name)
+			}
+			if err := exec.CommandContext(ctx, appBin, args...).Run(); err == nil {
+				_ = exec.CommandContext(ctx, hcBin, "rm", oldAddr).Run()
+				return "", nil
+			}
+		}
+	}
+
+	// Background / sub-agent terminal (or headless controller): respawn via `hc run --bg --keep` wrapped in an interactive shell.
+	runArgs := []string{"run", "--bg", "--keep", "--json"}
+	if machine != "" {
+		runArgs = append(runArgs, "--on", machine)
+	}
+	if cwd != "" {
+		runArgs = append(runArgs, "--cwd", cwd)
+	}
+	if g.Parent != "" {
+		parent := g.Parent
+		if machine != "" && strings.HasPrefix(parent, machine+"/") {
+			parent = strings.TrimPrefix(parent, machine+"/")
+		}
+		runArgs = append(runArgs, "--parent", parent)
+	} else {
+		runArgs = append(runArgs, "--no-parent")
+	}
+	if !g.DieWithParent {
+		runArgs = append(runArgs, "--outlive-parent")
+	}
+	if !g.Notify {
+		runArgs = append(runArgs, "--no-notify")
+	}
+	if g.Name != "" {
+		runArgs = append(runArgs, "--name", g.Name)
+	}
+	var labelKeys []string
+	for k := range g.Labels {
+		if k == "herdr.seen" || k == "herdr.tab" || k == "herdr.space" {
+			continue
+		}
+		labelKeys = append(labelKeys, k)
+	}
+	sort.Strings(labelKeys)
+	for _, k := range labelKeys {
+		runArgs = append(runArgs, "--label", k+"="+g.Labels[k])
+	}
+
+	shellCmd := formatArgvShell(resumeArgv) + `; exec "${SHELL:-/bin/sh}" -l`
+	runArgs = append(runArgs, "--", "sh", "-c", shellCmd)
+
+	out, err := exec.CommandContext(ctx, hcBin, runArgs...).Output()
+	if err != nil {
+		return "", fmt.Errorf("hc run respawn failed: %w", err)
+	}
+	var spawned struct {
+		Address string `json:"address"`
+	}
+	_ = json.Unmarshal(out, &spawned)
+	_ = exec.CommandContext(ctx, hcBin, "rm", oldAddr).Run()
+	return spawned.Address, nil
 }
 
 // SpawnDetachedRestart launches `liv harnesses restart --worker ...` in a detached session so
