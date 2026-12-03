@@ -251,6 +251,36 @@ func substHome(v any, home string) any {
 	}
 }
 
+// CollapseHomeInValue recursively replaces host-specific home directory paths with `{home}`
+// so backward-synced Catalog entries remain portable across macOS and Linux hosts.
+func CollapseHomeInValue(v any, home string) any {
+	home = strings.TrimRight(strings.TrimSpace(home), "/")
+	if home == "" {
+		return v
+	}
+	switch x := v.(type) {
+	case string:
+		if x == home {
+			return "{home}"
+		}
+		return strings.ReplaceAll(x, home+"/", "{home}/")
+	case []any:
+		out := make([]any, len(x))
+		for i, el := range x {
+			out[i] = CollapseHomeInValue(el, home)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, el := range x {
+			out[k] = CollapseHomeInValue(el, home)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 func BuildConfigYAML(
 	repo *model.Repo,
 	t *model.Target,

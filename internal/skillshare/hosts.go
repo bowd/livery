@@ -281,6 +281,11 @@ func SummarizeHostConfig(repoRoot string, t *model.Target) HostConfigSummary {
 	return sum
 }
 
+// EncodeYAML marshals a Skillshare YAML document with canonical 2-space indentation.
+func EncodeYAML(doc map[string]any) ([]byte, error) {
+	return encodeYAML(doc)
+}
+
 func encodeYAML(doc map[string]any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)

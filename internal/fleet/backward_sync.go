@@ -11,6 +11,7 @@ import (
 
 	"github.com/bowd/livery/internal/model"
 	"github.com/bowd/livery/internal/remote"
+	"github.com/bowd/livery/internal/render"
 	"github.com/bowd/livery/internal/skillshare"
 	"gopkg.in/yaml.v3"
 )
@@ -155,9 +156,18 @@ func InspectEnvDrift(repo *model.Repo, t *model.Target) EnvDriftReport {
 		}
 	}
 
-	// 2. Diff base config.yaml vs live config.yaml for MCP, Hooks, Targets, and non-library local extras
+	// 2. Diff base config.yaml vs live config.yaml for MCP, Hooks, Targets, and non-library local extras.
+	// Stock `skillshare push` adds config.yaml to .gitignore and untracks it (`git rm --cached config.yaml`),
+	// so hosts without `.git/livery-base-config.yaml` yet can have an empty BaseConfig even though config.yaml
+	// is managed. Fall back to the rendered expected config so managed items aren't false-flagged as local edits.
+	baseConfigText := snap.BaseConfig
+	if strings.TrimSpace(baseConfigText) == "" && strings.TrimSpace(snap.LiveConfig) != "" {
+		if renderedBase := renderExpectedSkillshareConfig(repo, t, snap.Home); strings.TrimSpace(renderedBase) != "" {
+			baseConfigText = renderedBase
+		}
+	}
 	var baseDoc, liveDoc map[string]any
-	_ = yaml.Unmarshal([]byte(snap.BaseConfig), &baseDoc)
+	_ = yaml.Unmarshal([]byte(baseConfigText), &baseDoc)
 	_ = yaml.Unmarshal([]byte(snap.LiveConfig), &liveDoc)
 	if baseDoc == nil {
 		baseDoc = map[string]any{}
@@ -274,6 +284,23 @@ func InspectEnvDrift(repo *model.Repo, t *model.Target) EnvDriftReport {
 
 	rep.HasDrift = len(rep.Items) > 0
 	return rep
+}
+
+func renderExpectedSkillshareConfig(repo *model.Repo, t *model.Target, home string) string {
+	if repo == nil || t == nil {
+		return ""
+	}
+	rend, err := render.RenderTarget(repo, t)
+	if err != nil || rend == nil {
+		return ""
+	}
+	render.FinalizeSkillshareConfig(repo, t, rend.Items, home)
+	for _, it := range rend.Items {
+		if it.Role == "skillshare-config" {
+			return string(it.Content)
+		}
+	}
+	return ""
 }
 
 func nestedMap(doc map[string]any, k1, k2 string) map[string]any {
@@ -403,7 +430,7 @@ func ApplyBackwardSync(repo *model.Repo, t *model.Target, decisions []BackwardDe
 						srvs = map[string]any{}
 						mcpSec["servers"] = srvs
 					}
-					srvs[name] = val
+					srvs[name] = skillshare.CollapseHomeInValue(val, snap.Home)
 					catCfgDirty = true
 					if d.Action == "import_to_catalog" {
 						_, _ = model.SetMatrixCell(repo.Root, "mcp", name, t.ID, true)
@@ -446,7 +473,7 @@ func ApplyBackwardSync(repo *model.Repo, t *model.Target, decisions []BackwardDe
 						ents = map[string]any{}
 						hSec["entries"] = ents
 					}
-					ents[name] = val
+					ents[name] = skillshare.CollapseHomeInValue(val, snap.Home)
 					catCfgDirty = true
 					if d.Action == "import_to_catalog" {
 						_, _ = model.SetMatrixCell(repo.Root, "hooks", name, t.ID, true)
@@ -492,7 +519,7 @@ func ApplyBackwardSync(repo *model.Repo, t *model.Target, decisions []BackwardDe
 						pkgs = map[string]any{}
 						pSec["packages"] = pkgs
 					}
-					pkgs[name] = val
+					pkgs[name] = skillshare.CollapseHomeInValue(val, snap.Home)
 					catCfgDirty = true
 					if d.Action == "import_to_catalog" {
 						_, _ = model.SetMatrixCell(repo.Root, "plugins", name, t.ID, true)
@@ -563,7 +590,7 @@ func ApplyBackwardSync(repo *model.Repo, t *model.Target, decisions []BackwardDe
 	}
 
 	if catCfgDirty {
-		if b, err := yaml.Marshal(catDoc); err == nil {
+		if b, err := skillshare.EncodeYAML(catDoc); err == nil {
 			_ = os.WriteFile(skillshare.CatalogConfigPath(repo.Root), b, 0o644)
 			skillshare.NormalizeCatalogLibraryConfig(repo.Root)
 		}
@@ -581,7 +608,10 @@ func ApplyBackwardSync(repo *model.Repo, t *model.Target, decisions []BackwardDe
 		_ = exec.Command("git", "-C", catDir, "commit", "-q", "-m", "Backward sync from "+t.ID).Run()
 	}
 	if len(out.Conflicts) == 0 && len(out.Applied) > 0 {
-		_, _ = remote.CommitEnvSkillshareBase(t, t.SkillshareRoot, "backward-sync")
+		if _, err := remote.CommitEnvSkillshareBase(t, t.SkillshareRoot, "backward-sync"); err != nil {
+			out.Error = err.Error()
+			return out
+		}
 	}
 
 	out.OK = len(out.Conflicts) == 0

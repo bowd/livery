@@ -344,6 +344,12 @@ elif ! git rev-parse --verify HEAD >/dev/null 2>&1; then
   git commit -q --allow-empty -m "livery outward sync ($COMMIT_REF)"
 fi
 git tag -f livery-base HEAD >/dev/null
+GIT_DIR_PATH=$(git rev-parse --git-dir 2>/dev/null || echo .git)
+if [ -f config.yaml ]; then
+  cp config.yaml "$GIT_DIR_PATH/livery-base-config.yaml"
+else
+  rm -f "$GIT_DIR_PATH/livery-base-config.yaml"
+fi
 if [ -n "$REMOTE" ]; then
   if [ "$NEED_FORCE_PUSH" -eq 1 ]; then
     GIT_TERMINAL_PROMPT=0 git push -q --force-with-lease -u origin "$BRANCH"
@@ -497,8 +503,11 @@ printf '__DIFF_END__\n'
 printf '__UNTRACKED_START__\n'
 git ls-files --others --exclude-standard 2>/dev/null || true
 printf '__UNTRACKED_END__\n'
+GIT_DIR_PATH=$(git rev-parse --git-dir 2>/dev/null || echo .git)
 printf '__BASE_CFG_START__\n'
-if [ -n "$BASE_SHA" ]; then
+if [ -f "$GIT_DIR_PATH/livery-base-config.yaml" ]; then
+  cat "$GIT_DIR_PATH/livery-base-config.yaml"
+elif [ -n "$BASE_SHA" ]; then
   git show livery-base:config.yaml 2>/dev/null || true
 fi
 printf '\n__BASE_CFG_END__\n'

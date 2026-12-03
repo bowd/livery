@@ -297,7 +297,14 @@ func checkSkillshareGitPlan(tp *TargetPlan, t *model.Target, sroot string, local
 		for _, ln := range snap.DiffLines {
 			parts := strings.Fields(ln)
 			if len(parts) >= 2 {
-				addExtra(parts[len(parts)-1])
+				st := parts[0][:1]
+				rel := parts[len(parts)-1]
+				// Stock `skillshare push` untracks config.yaml via .gitignore (`git rm --cached config.yaml`);
+				// actual on-disk config.yaml drift is already strictly guarded by diffItem against provenance/lock.toml.
+				if rel == "config.yaml" && st == "D" && strings.TrimSpace(snap.LiveConfig) != "" {
+					continue
+				}
+				addExtra(rel)
 			}
 		}
 		for _, u := range snap.Untracked {
