@@ -73,7 +73,9 @@ All control-plane commands resolve the repository via `--repo <dir>`, `$LIVERY_H
 | `liv env probe <ssh-or-local> [--json]` | Run a zero-prereq POSIX SSH probe reporting OS/arch, NixOS detection, installed harnesses, `liv`/`skillshare` versions, and existing skills. |
 | `liv env add <ssh-or-local> [--id <id>] [--profiles ...] [--targets ...]` | Probe and add an environment to `inventory.toml`. |
 | `liv env bootstrap <target-id\|--all> [--skillshare]` | Cross-compile `CGO_ENABLED=0` `liv` for the remote OS/arch, stream atomically to `~/.local/bin/liv` over SSH, and optionally install stock `skillshare`. |
-| `liv skillshare [status\|update] [--target <id>] [--force] [--no-mod] [--json]` | Check or update `skillshare` CLI binaries across all reachable servers in parallel (SHA-256 verified standalone GitHub releases) plus the local Herdr `skillshare` mod when installed. Alias: `liv update-skillshare`. |
+| `liv update [skillshare\|harnesses\|all] [--target <id>] [--force] [--no-mod] [--json]` | Update `skillshare` and/or harness CLIs across all reachable servers in parallel (defaults to `all`). |
+| `liv harnesses [status\|update\|agents\|restart] [--target <id>] [--force] [--json]` | Check or update harness CLIs across reachable servers, inspect stale running Herdr agents, and restart them with exact session resume. |
+| `liv skillshare [status\|update] [--target <id>] [--force] [--no-mod] [--json]` | Check or update `skillshare` CLI binaries across all reachable servers in parallel (SHA-256 verified standalone GitHub releases) plus the local Herdr `skillshare` mod when installed. |
 | `liv env remove <target-id>` | Remove an environment from `inventory.toml` without deleting host files. |
 
 ---
