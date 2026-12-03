@@ -95,7 +95,7 @@ var hookProbeTargets = []string{"claude", "codex", "cursor", "pi", "omp", "openc
 
 func buildUnmanagedProbeScript(sroot string) string {
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 	rel := strings.TrimPrefix(strings.TrimRight(sroot, "/"), "~/")
 	return fmt.Sprintf(`
@@ -998,7 +998,7 @@ func ImportHostUnmanaged(repo *model.Repo, t *model.Target, decisions []Unmanage
 			} else if d.Action == "keep_local" {
 				sroot := strings.TrimRight(t.SkillshareRoot, "/")
 				if sroot == "" {
-					sroot = "~/.local/share/agent-config/skillshare"
+					sroot = "~/.local/share/livery/skillshare"
 				}
 				rel := strings.TrimPrefix(sroot, "~/")
 				script := fmt.Sprintf(`mkdir -p "$HOME/%s/skills" && cp -R %q "$HOME/%s/skills/%s"`, rel, it.SourcePath, rel, it.Name)
@@ -1207,7 +1207,7 @@ func ImportHostUnmanaged(repo *model.Repo, t *model.Target, decisions []Unmanage
 	if len(adoptSkillDirs) > 0 {
 		broot := strings.TrimRight(t.BackupRoot, "/")
 		if broot == "" {
-			broot = "~/.local/share/agent-config/backup"
+			broot = "~/.local/share/livery/backup"
 		}
 		bRel := strings.TrimPrefix(broot, "~/")
 		stamp := time.Now().UTC().Format("20060102T150405Z")
@@ -1224,7 +1224,7 @@ func ImportHostUnmanaged(repo *model.Repo, t *model.Target, decisions []Unmanage
 	if len(adoptHookFiles) > 0 {
 		broot := strings.TrimRight(t.BackupRoot, "/")
 		if broot == "" {
-			broot = "~/.local/share/agent-config/backup"
+			broot = "~/.local/share/livery/backup"
 		}
 		bRel := strings.TrimPrefix(broot, "~/")
 		stamp := time.Now().UTC().Format("20060102T150405Z")

@@ -351,7 +351,7 @@ for h in claude codex agy opencode; do
 done
 find_claude_session() {
   pid="$1"
-  for sf in "$HOME/.claude/sessions/$pid.json" "$HOME"/.local/share/agent-config/homes/claude/*/sessions/"$pid.json"; do
+  for sf in "$HOME/.claude/sessions/$pid.json" "$HOME"/.local/share/livery/homes/claude/*/sessions/"$pid.json" "$HOME"/.local/share/agent-config/homes/claude/*/sessions/"$pid.json"; do
     if [ -f "$sf" ]; then
       s=$(sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -n 1 || true)
       if [ -n "$s" ]; then

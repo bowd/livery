@@ -152,7 +152,7 @@ func RsyncTree(t *model.Target, srcDir, dstAbs string) error {
 	return nil
 }
 
-// PullHostSkillshareConfig reads a target's live HOME and ~/.local/share/agent-config/skillshare/config.yaml
+// PullHostSkillshareConfig reads a target's live HOME and ~/.local/share/livery/skillshare/config.yaml
 // (local or over SSH) so `liv pull` can sync host edits back into the central git repo.
 func PullHostSkillshareConfig(t *model.Target, cfgRel string) (home string, rawYAML []byte, exists bool, err error) {
 	if t.IsLocal() {
@@ -270,7 +270,7 @@ func CommitEnvSkillshareBase(t *model.Target, sroot, commitRef string) (string, 
 // remote commits (unless force is true), and pushes with upstream tracking (`@{u}`).
 func SyncEnvSkillshareGitBranch(t *model.Target, sroot, commitRef string, force bool) (string, error) {
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 	rel := strings.TrimPrefix(strings.TrimRight(sroot, "/"), "~/")
 	if commitRef == "" {
@@ -296,6 +296,13 @@ if ! command -v git >/dev/null 2>&1; then
   exit 0
 fi
 cd "$DIR"
+LEGACY_DIR="$HOME/.local/share/agent-config/skillshare"
+if [ ! -d .git ] && [ "$DIR" != "$LEGACY_DIR" ] && [ -d "$LEGACY_DIR/.git" ]; then
+  cp -a "$LEGACY_DIR/.git" .git
+  if [ ! -f .gitignore ] && [ -f "$LEGACY_DIR/.gitignore" ]; then
+    cp "$LEGACY_DIR/.gitignore" .gitignore
+  fi
+fi
 if [ ! -d .git ]; then
   git init -q
 fi
@@ -450,7 +457,7 @@ func RunHostShell(t *model.Target, script string, timeout time.Duration) (string
 
 func InspectEnvSkillshareGit(t *model.Target, sroot string) (*EnvGitSnapshot, error) {
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 	rel := strings.TrimPrefix(strings.TrimRight(sroot, "/"), "~/")
 	wantRemote := strings.TrimSpace(t.SkillshareGitRemote)
@@ -625,7 +632,10 @@ LIV_BIN=$(find_cmd liv || true)
 LIV_VER=""; [ -n "$LIV_BIN" ] && LIV_VER=$("$LIV_BIN" version 2>&1 | head -n 1 || true)
 BREW=0; [ -n "$(find_cmd brew || true)" ] && BREW=1
 NIX=0; [ -n "$(find_cmd nix || true)" ] && NIX=1
-CFG="$HOME/.local/share/agent-config/skillshare/config.yaml"
+CFG="$HOME/.local/share/livery/skillshare/config.yaml"
+if [ ! -f "$CFG" ] && [ -f "$HOME/.local/share/agent-config/skillshare/config.yaml" ]; then
+  CFG="$HOME/.local/share/agent-config/skillshare/config.yaml"
+fi
 CFG_OK=0; [ -f "$CFG" ] && CFG_OK=1
 HARNESSES=""
 for h in claude codex opencode agy cursor pi gemini; do

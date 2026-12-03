@@ -12,7 +12,7 @@ import (
 func TestPrepareAndReconcileSlotConfigRoundTrip(t *testing.T) {
 	repoYAML := []byte(`mode: merge
 sources:
-  skills: "~/.local/share/agent-config/skillshare/skills"
+  skills: "~/.local/share/livery/skillshare/skills"
 targets:
   claude:
     skills:
@@ -50,7 +50,7 @@ targets:
       path: /Users/alice/.cursor/skills
 `
 	repoOut, updatedSlot, slotChanged, err := ReconcileSlotConfig(
-		[]byte(mutated), sandbox, "/Users/alice", "~/.local/share/agent-config/skillshare", origPaths,
+		[]byte(mutated), sandbox, "/Users/alice", "~/.local/share/livery/skillshare", origPaths,
 	)
 	if err != nil {
 		t.Fatalf("ReconcileSlotConfig: %v", err)
@@ -59,7 +59,7 @@ targets:
 	if strings.Contains(outStr, sandbox) {
 		t.Fatalf("sandbox path leaked into repo config:\n%s", outStr)
 	}
-	if !strings.Contains(outStr, "~/.local/share/agent-config/skillshare/skills") {
+	if !strings.Contains(outStr, "~/.local/share/livery/skillshare/skills") {
 		t.Fatalf("expected portable sources.skills:\n%s", outStr)
 	}
 	if !strings.Contains(outStr, "~/.codex/skills") {
@@ -84,7 +84,7 @@ func TestSummarizeHostConfigFiltering(t *testing.T) {
 	_ = os.MkdirAll(cfgDir, 0o755)
 	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(`mode: merge
 sources:
-  skills: "~/.local/share/agent-config/skillshare/skills"
+  skills: "~/.local/share/livery/skillshare/skills"
 targets:
   claude:
     skills:
@@ -116,7 +116,7 @@ func TestCompileEnvSkillshareConfigPreservesProjects(t *testing.T) {
 	if err := EnsureCatalogInitialized(root); err != nil {
 		t.Fatal(err)
 	}
-	tgt := &model.Target{ID: "dev@box", Providers: []string{"claude", "codex"}, SkillshareRoot: "~/.local/share/agent-config/skillshare"}
+	tgt := &model.Target{ID: "dev@box", Providers: []string{"claude", "codex"}, SkillshareRoot: "~/.local/share/livery/skillshare"}
 	ov := LoadEnvOverride(root, tgt)
 	ov.Projects = map[string]any{
 		"/home/dev/work/demo": map[string]any{
@@ -182,7 +182,7 @@ plugins:
 		t.Fatalf("unexpected plugin names: %+v", cat.Plugins)
 	}
 
-	tgt := &model.Target{ID: "dev@box", Providers: []string{"claude", "codex"}, SkillshareRoot: "~/.local/share/agent-config/skillshare"}
+	tgt := &model.Target{ID: "dev@box", Providers: []string{"claude", "codex"}, SkillshareRoot: "~/.local/share/livery/skillshare"}
 	ov := LoadEnvOverride(root, tgt)
 	ov.LocalPlugins["host-only"] = map[string]any{
 		"bindings": map[string]any{"claude": map[string]any{"imported": true}},
@@ -261,7 +261,7 @@ plugins:
 		t.Fatalf("expected NormalizeCatalogLibraryConfig to set bindings: {} on demo-plugin:\n%s", normStr)
 	}
 
-	tgt := &model.Target{ID: "dev@box", Providers: []string{"claude", "codex"}, SkillshareRoot: "~/.local/share/agent-config/skillshare"}
+	tgt := &model.Target{ID: "dev@box", Providers: []string{"claude", "codex"}, SkillshareRoot: "~/.local/share/livery/skillshare"}
 	cfgBytes, _, _, err := CompileEnvSkillshareConfig(root, tgt, EnvEnabledItems{
 		MCP:     []string{"demo-mcp", "claude-only-mcp"},
 		Plugins: []string{"demo-plugin"},

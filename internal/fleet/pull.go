@@ -23,13 +23,13 @@ type PullResult struct {
 }
 
 // PullTarget pulls live skillshare config.yaml and any new/updated skills from a host back into the git repo:
-//   - <host>:~/.local/share/agent-config/skillshare/config.yaml -> <repo>/skillshare/hosts/<id>/config.yaml
-//   - <host>:~/.local/share/agent-config/skillshare/skills/     -> <repo>/skillshare/skills/
+//   - <host>:~/.local/share/livery/skillshare/config.yaml -> <repo>/skillshare/hosts/<id>/config.yaml
+//   - <host>:~/.local/share/livery/skillshare/skills/     -> <repo>/skillshare/skills/
 func PullTarget(repo *model.Repo, t *model.Target, dryRun, deleteExtra bool) PullResult {
 	res := PullResult{Target: t.ID, DryRun: dryRun, SkillsChanged: []string{}}
 	sroot := strings.TrimRight(t.SkillshareRoot, "/")
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 	cfgRel := sroot + "/config.yaml"
 

@@ -589,7 +589,7 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 
 	sroot := strings.TrimRight(t.SkillshareRoot, "/")
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 
 	// Selected skills from Catalog

@@ -202,7 +202,7 @@ func handleApply(req AgentRequest, home string) AgentResponse {
 	var done []map[string]any
 	broot := expandWithHome(req.BackupRoot, home)
 	if broot == "" {
-		broot = filepath.Join(home, ".local", "share", "agent-config", "backup")
+		broot = filepath.Join(home, ".local", "share", "livery", "backup")
 	}
 	stamp := req.Stamp
 	if stamp == "" {

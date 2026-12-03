@@ -331,7 +331,7 @@ func ApplyBackwardSync(repo *model.Repo, t *model.Target, decisions []BackwardDe
 	}
 	sroot := strings.TrimRight(t.SkillshareRoot, "/")
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 	skillsAbs := sroot + "/skills"
 	if strings.HasPrefix(skillsAbs, "~/") && snap.Home != "" {

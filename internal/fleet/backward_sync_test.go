@@ -95,7 +95,7 @@ func TestDriftAndBackwardSyncWhenConfigYAMLIsGitignored(t *testing.T) {
 		t.Fatalf("SyncTarget failed: %v", err)
 	}
 
-	ssDir := filepath.Join(fakeHome, ".local", "share", "agent-config", "skillshare")
+	ssDir := filepath.Join(fakeHome, ".local", "share", "livery", "skillshare")
 	baseSnapshot := filepath.Join(ssDir, ".git", "livery-base-config.yaml")
 	if _, err := os.Stat(baseSnapshot); err != nil {
 		t.Fatalf("expected SyncTarget to snapshot %s: %v", baseSnapshot, err)

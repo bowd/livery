@@ -97,7 +97,7 @@ func extractFrontmatterField(md, field string) string {
 func DefaultHostConfigYAML(t *model.Target) []byte {
 	sroot := strings.TrimRight(t.SkillshareRoot, "/")
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 	mode := t.SkillshareMode
 	if mode == "" {
@@ -323,7 +323,7 @@ func NormalizeHostConfigYAML(raw []byte, home, skillshareRoot string) ([]byte, e
 	}
 	sroot := strings.TrimRight(skillshareRoot, "/")
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 	sources, _ := doc["sources"].(map[string]any)
 	if sources == nil {
@@ -445,7 +445,7 @@ func ReconcileSlotConfig(slotYAML []byte, sandboxDir, localHome, skillshareRoot 
 
 	sroot := strings.TrimRight(skillshareRoot, "/")
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 	repoSources, _ := repoDoc["sources"].(map[string]any)
 	if repoSources == nil {

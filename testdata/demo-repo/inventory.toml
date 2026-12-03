@@ -1,14 +1,14 @@
 # Demo Livery fleet inventory (used by automated Go tests)
 
 [defaults]
-skill_root = "~/.local/share/agent-config/skills"
+skill_root = "~/.local/share/livery/runtime/skills"
 provider_skill_dirs = { claude = "~/.claude/skills", codex = "~/.codex/skills" }
 link_mode = { claude = "symlink", codex = "symlink" }
-backup_root = "~/.local/share/agent-config/backup"
+backup_root = "~/.local/share/livery/backup"
 provider_prompt_files = { claude = "~/.claude/CLAUDE.md", codex = "~/.codex/AGENTS.md" }
 codex_config = "~/.codex/config.toml"
 provider_hook_files = { claude = "~/.claude/settings.json", codex = "~/.codex/hooks.json" }
-hook_root = "~/.local/share/agent-config/hooks"
+hook_root = "~/.local/share/livery/runtime/hooks"
 hook_stub_days = 30
 external = []
 

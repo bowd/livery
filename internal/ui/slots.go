@@ -552,7 +552,7 @@ func (m *SlotManager) EnsureEnv(repo *model.Repo, t *model.Target, mode string, 
 
 	sroot := strings.TrimRight(t.SkillshareRoot, "/")
 	if sroot == "" {
-		sroot = "~/.local/share/agent-config/skillshare"
+		sroot = "~/.local/share/livery/skillshare"
 	}
 
 	wantPreview := mode == "preview"

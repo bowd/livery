@@ -23,6 +23,10 @@ func LauncherRoot() string {
 		}
 	}
 	home, _ := os.UserHomeDir()
+	rt := filepath.Join(home, ".local", "share", "livery", "runtime", "launchers")
+	if _, err := os.Stat(filepath.Join(rt, "profiles")); err == nil {
+		return rt
+	}
 	liv := filepath.Join(home, ".local", "share", "livery")
 	leg := filepath.Join(home, ".local", "share", "agent-config", "launchers")
 	if _, err := os.Stat(filepath.Join(liv, "profiles")); err == nil {
@@ -31,7 +35,7 @@ func LauncherRoot() string {
 	if _, err := os.Stat(filepath.Join(leg, "profiles")); err == nil {
 		return leg
 	}
-	return liv
+	return rt
 }
 
 func LocalConfigDirs() []string {
@@ -111,10 +115,11 @@ func LoadAllProfiles(repoRoot string) map[string]map[string]any {
 	if repoRoot != "" {
 		loadDirInto(filepath.Join(repoRoot, "launchers"), "repo", out)
 	}
-	// 2. Synced legacy + livery managed profile dirs
+	// 2. Synced legacy + livery managed profile dirs (livery runtime takes precedence over legacy agent-config)
 	candidates := []string{
 		filepath.Join(home, ".local", "share", "agent-config", "launchers", "profiles"),
 		filepath.Join(home, ".local", "share", "livery", "profiles"),
+		filepath.Join(home, ".local", "share", "livery", "runtime", "launchers", "profiles"),
 		filepath.Join(LauncherRoot(), "profiles"),
 	}
 	seenDir := map[string]bool{}

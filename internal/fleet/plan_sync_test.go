@@ -120,7 +120,7 @@ func TestStrictTargetDriftGuardAndForceOverride(t *testing.T) {
 		t.Fatalf("forced SyncTarget failed: %v", err)
 	}
 	// Verify backup directory was created
-	backupRoot := filepath.Join(fakeHome, ".local", "share", "agent-config", "backup")
+	backupRoot := filepath.Join(fakeHome, ".local", "share", "livery", "backup")
 	entries, err := os.ReadDir(backupRoot)
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("expected backup created under %s, got err=%v entries=%v", backupRoot, err, entries)
@@ -176,7 +176,7 @@ func TestStrictTargetDriftGuardAndForceOverride(t *testing.T) {
 	}
 
 	// 7. Brand-new untracked skill added directly in host's skillshare repo blocks with `!`
-	hostSkillDir := filepath.Join(fakeHome, ".local", "share", "agent-config", "skillshare", "skills", "host-added-skill")
+	hostSkillDir := filepath.Join(fakeHome, ".local", "share", "livery", "skillshare", "skills", "host-added-skill")
 	if err := os.MkdirAll(hostSkillDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestPerHostGitBranchBackendAndRemoteDriftGuard(t *testing.T) {
 		t.Fatalf("SyncTarget with git remote failed: %v", err)
 	}
 
-	ssDir := filepath.Join(fakeHome, ".local", "share", "agent-config", "skillshare")
+	ssDir := filepath.Join(fakeHome, ".local", "share", "livery", "skillshare")
 	if cur := runGit(t, ssDir, "rev-parse", "--abbrev-ref", "HEAD"); cur != "env/dev-macbook" {
 		t.Fatalf("host branch = %q, want env/dev-macbook", cur)
 	}
@@ -321,5 +321,41 @@ skillshare_git_remote = ""
 	}
 	if ag.SkillshareGitRemote != "" {
 		t.Fatalf("expected explicit empty string to opt out of git remote, got %q", ag.SkillshareGitRemote)
+	}
+}
+
+func TestLegacyAgentConfigSkillshareGitAutoMigration(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo, tgt, fakeHome := setupSyncTestTarget(t)
+
+	// Simulate an existing host that previously synced into ~/.local/share/agent-config/skillshare
+	legacyDir := filepath.Join(fakeHome, ".local", "share", "agent-config", "skillshare")
+	if err := os.MkdirAll(filepath.Join(legacyDir, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, legacyDir, "init", "-q")
+	runGit(t, legacyDir, "config", "user.name", "livery")
+	runGit(t, legacyDir, "config", "user.email", "livery@local")
+	if err := os.WriteFile(filepath.Join(legacyDir, ".gitignore"), []byte(".DS_Store\nconfig.yaml\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, legacyDir, "add", "-A")
+	runGit(t, legacyDir, "commit", "-q", "-m", "legacy initial commit")
+	legacySHA := runGit(t, legacyDir, "rev-parse", "HEAD")
+
+	// Now sync with default ~/.local/share/livery/skillshare -> must preserve legacy git history!
+	tp := PlanTarget(repo, tgt)
+	if err := SyncTarget(repo, tp, "migrate-c1"); err != nil {
+		t.Fatalf("SyncTarget after legacy dir failed: %v", err)
+	}
+	newDir := filepath.Join(fakeHome, ".local", "share", "livery", "skillshare")
+	if _, err := os.Stat(filepath.Join(newDir, ".git", "livery-base-config.yaml")); err != nil {
+		t.Fatalf("expected new livery skillshare baseline snapshot: %v", err)
+	}
+	logOut := runGit(t, newDir, "log", "--format=%H")
+	if !strings.Contains(logOut, legacySHA) {
+		t.Fatalf("expected migrated git history in %s to preserve legacy commit %s, got:\n%s", newDir, legacySHA, logOut)
 	}
 }
