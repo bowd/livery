@@ -703,16 +703,27 @@ func ProbeSSHHost(sshTarget, homeOverride string) HostProbe {
 	}
 }
 
-// InstallSkillshare installs the stock upstream black-box `skillshare` binary on a local or SSH target.
+// InstallSkillshare installs or upgrades the stock upstream `skillshare` binary on a local or SSH target.
+// Pass method="release" to always install the SHA-256 verified standalone GitHub release binary into t.BinDir (~/.local/bin).
 func InstallSkillshare(t *model.Target, method string) map[string]any {
 	if method == "" {
 		method = "auto"
 	}
-	// Pure POSIX sh installer using Homebrew on macOS (when requested/auto) or SHA-256 verified GitHub static tarball
+	binDir := strings.TrimSpace(t.BinDir)
+	dirExpr := `"$HOME/.local/bin"`
+	if binDir != "" && binDir != "~/.local/bin" {
+		if strings.HasPrefix(binDir, "~/") {
+			dirExpr = `"$HOME/"` + shSingleQuote(strings.TrimPrefix(binDir, "~/"))
+		} else {
+			dirExpr = shSingleQuote(binDir)
+		}
+	}
+	// Pure POSIX sh installer using Homebrew on macOS (only when method=auto|brew) or SHA-256 verified GitHub static tarball
 	script := fmt.Sprintf(`
 set -eu
-METHOD=%q
-INSTALL_DIR="$HOME/.local/bin"
+export PATH="$HOME/.local/bin:$HOME/.nix-profile/bin:/etc/profiles/per-user/${USER:-}/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+METHOD=%s
+INSTALL_DIR=%s
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 MACH=$(uname -m | tr '[:upper:]' '[:lower:]')
 case "$MACH" in
@@ -738,26 +749,35 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 curl -fsSL "$URL" -o "$TMP/$ASSET"
 if curl -fsSL "https://github.com/runkids/skillshare/releases/download/${LATEST}/checksums.txt" -o "$TMP/checksums.txt" 2>/dev/null; then
-  EXP=$(grep "  ${ASSET}$" "$TMP/checksums.txt" | awk '{print $1}' | head -n 1 || true)
+  EXP=$(awk -v f="$ASSET" '$2 == f {print $1; exit}' "$TMP/checksums.txt" || true)
   if [ -n "$EXP" ]; then
     ACT=$( (sha256sum "$TMP/$ASSET" 2>/dev/null || shasum -a 256 "$TMP/$ASSET") | awk '{print $1}' )
-    [ "$EXP" = "$ACT" ] || { echo "SHA-256 mismatch for $ASSET" >&2; exit 1; }
+    [ "$EXP" = "$ACT" ] || { echo "SHA-256 mismatch for $ASSET ($ACT != $EXP)" >&2; exit 1; }
   fi
 fi
 tar -xzf "$TMP/$ASSET" -C "$TMP"
 mkdir -p "$INSTALL_DIR"
-chmod 755 "$TMP/skillshare"
-mv "$TMP/skillshare" "$INSTALL_DIR/skillshare"
+STAGE="$INSTALL_DIR/.skillshare.tmp.$$"
+cp "$TMP/skillshare" "$STAGE"
+chmod 755 "$STAGE"
+if [ "$OS" = "darwin" ]; then
+  xattr -d com.apple.quarantine "$STAGE" 2>/dev/null || true
+fi
+mv -f "$STAGE" "$INSTALL_DIR/skillshare"
+rm -f "$HOME/.cache/skillshare/version-check.json" 2>/dev/null || true
 VER=$("$INSTALL_DIR/skillshare" --version 2>&1 | head -n 1 || true)
 printf 'OK=1\nMETHOD=release\nBIN=%%s\nVER=%%s\n' "$INSTALL_DIR/skillshare" "$VER"
-`, method)
+`, shSingleQuote(method), dirExpr)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
 	if t.IsLocal() {
 		cmd = exec.CommandContext(ctx, "sh", "-c", script)
-		cmd.Env = sshEnv()
+		cmd.Env = append(os.Environ(), sshEnv()...)
+		if t.Home != "" {
+			cmd.Env = append(cmd.Env, "HOME="+t.Home)
+		}
 	} else {
 		args := append(append([]string(nil), SSHOpts...), t.SSH, "sh -s")
 		cmd = exec.CommandContext(ctx, "ssh", args...)

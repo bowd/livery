@@ -111,6 +111,10 @@ func Run(args []string) int {
 		return cmdHarnesses(rest)
 	case "update-harnesses", "upgrade-harnesses":
 		return cmdHarnesses(append([]string{"update"}, rest...))
+	case "skillshare":
+		return cmdSkillshare(rest)
+	case "update-skillshare", "upgrade-skillshare":
+		return cmdSkillshare(append([]string{"update"}, rest...))
 	default:
 		fmt.Fprintf(os.Stderr, "liv: unknown command %q (run `liv --help`)\n", cmd)
 		return 2
@@ -151,6 +155,7 @@ Fleet & repo control plane:
 
 Environments & Herdr mod:
   liv harnesses [status|update|agents|restart] check/update harness CLIs & restart stale running Herdr agents
+  liv skillshare [status|update]      check/update skillshare CLI across all servers (+ Herdr skillshare mod)
   liv install <harness...|all>        install harness CLIs (agy, claude, codex, opencode) locally or with --target/--all
   liv env <discover|probe|add|remove|bootstrap>
   liv herdr <status|install-mod|check-mod|checksum|export-mod|uninstall-mod>
@@ -1957,6 +1962,124 @@ func cmdHarnesses(args []string) int {
 		}
 	}
 	fmt.Printf("\nUpdated %d harness(es) (%d failed).\n", res.UpdatedCount, res.FailedCount)
+	if res.FailedCount > 0 {
+		return 1
+	}
+	return 0
+}
+
+func cmdSkillshare(args []string) int {
+	sub := "status"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "status", "ls", "list", "check":
+			sub = "status"
+			rest = args[1:]
+		case "update", "upgrade":
+			sub = "update"
+			rest = args[1:]
+		default:
+			fmt.Fprintf(os.Stderr, "usage: liv skillshare [status|update] [--target <id>] [--force] [--no-mod] [--json]\n")
+			return 2
+		}
+	}
+
+	fs := flag.NewFlagSet("skillshare "+sub, flag.ContinueOnError)
+	targetID := fs.String("target", "", "filter to a single target id")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	force := fs.Bool("force", false, "reinstall even when already at latest version (update only)")
+	noMod := fs.Bool("no-mod", false, "skip updating local Herdr skillshare mod (update only)")
+	repoFlag := fs.String("repo", "", "path to livery repo")
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+
+	root, err := mustRepoRoot(*repoFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv skillshare:", err)
+		return 1
+	}
+	repo, err := model.LoadRepo(root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv skillshare:", err)
+		return 1
+	}
+	targets, err := selectTargets(repo, *targetID)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv skillshare:", err)
+		return 2
+	}
+
+	if sub == "status" {
+		rep := fleet.CheckFleetSkillshare(repo, targets)
+		if *jsonOut {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(b))
+			return 0
+		}
+		if rep.Latest != "" {
+			fmt.Printf("Upstream latest: skillshare=%s\n\n", rep.Latest)
+		}
+		for _, ts := range rep.Targets {
+			switch ts.Status {
+			case "unreachable":
+				fmt.Printf("  ? %-24s UNREACHABLE (%s)\n", ts.Target, ts.Error)
+			case "up_to_date":
+				fmt.Printf("  ✓ %-24s %-10s (latest %s)  %s\n", ts.Target, ts.Installed, ts.Latest, ts.Binary)
+			case "outdated":
+				fmt.Printf("  ↑ %-24s %-10s -> %s available  %s\n", ts.Target, ts.Installed, ts.Latest, ts.Binary)
+			case "missing":
+				fmt.Printf("  ✗ %-24s missing    (latest %s)\n", ts.Target, ts.Latest)
+			default:
+				fmt.Printf("  • %-24s %-10s %s\n", ts.Target, ts.Installed, ts.Binary)
+			}
+		}
+		if rep.HerdrMod != nil && rep.HerdrMod.Installed {
+			if rep.HerdrMod.Status == "outdated" {
+				fmt.Printf("  ↑ %-24s %-10s -> %s available  %s\n", "herdr-mod:skillshare", rep.HerdrMod.Version, rep.HerdrMod.Latest, rep.HerdrMod.Dir)
+			} else {
+				fmt.Printf("  ✓ %-24s %-10s (latest %s)  %s\n", "herdr-mod:skillshare", rep.HerdrMod.Version, rep.HerdrMod.Latest, rep.HerdrMod.Dir)
+			}
+		}
+		fmt.Printf("\nSummary: %d reachable, %d outdated, %d missing", rep.ReachableTargets, rep.TotalOutdated, rep.TotalMissing)
+		if rep.UnreachableTargets > 0 {
+			fmt.Printf(", %d unreachable", rep.UnreachableTargets)
+		}
+		fmt.Println()
+		if rep.ActionNeeded > 0 {
+			fmt.Println("Run `liv skillshare update` (or `liv update-skillshare`) to update all reachable servers.")
+		}
+		return 0
+	}
+
+	// sub == "update"
+	res := fleet.UpdateFleetSkillshare(repo, targets, fleet.SkillshareUpdateOptions{
+		Force: *force,
+		NoMod: *noMod,
+	})
+	if *jsonOut {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+		if res.FailedCount > 0 {
+			return 1
+		}
+		return 0
+	}
+	if len(res.Actions) == 0 {
+		fmt.Printf("All skillshare instances across %d reachable target(s) are already up to date (v%s).\n", res.After.ReachableTargets, res.Latest)
+		return 0
+	}
+	for _, a := range res.Actions {
+		if a.Action == "failed" {
+			fmt.Fprintf(os.Stderr, "  ✗ %-24s FAILED: %s\n", a.Target, a.Error)
+		} else if a.From != "" {
+			fmt.Printf("  ✓ %-24s %s -> %s (%s)\n", a.Target, a.From, a.To, a.Binary)
+		} else {
+			fmt.Printf("  + %-24s installed %s (%s)\n", a.Target, a.To, a.Binary)
+		}
+	}
+	fmt.Printf("\nUpdated %d skillshare instance(s) (%d failed).\n", res.UpdatedCount, res.FailedCount)
 	if res.FailedCount > 0 {
 		return 1
 	}
