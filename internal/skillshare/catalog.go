@@ -954,6 +954,14 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		}
 		hookEntries[k] = cloned
 	}
+	// Built-in Livery identity & dynamic doc-injection hook (Claude + Codex)
+	if t.SkillshareManageHooks && !t.ExternalHook("livery-identity") && !targetRemovesHook(t, "livery-identity") {
+		if _, exists := hookEntries["livery-identity"]; !exists {
+			if builtIn := buildLiveryIdentitySkillshareHook(t, tnames, home); builtIn != nil {
+				hookEntries["livery-identity"] = builtIn
+			}
+		}
+	}
 	if len(hookEntries) > 0 {
 		doc["hooks"] = map[string]any{"entries": hookEntries}
 	}
@@ -1069,4 +1077,81 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		return nil, nil, nil, err
 	}
 	return cfgBytes, selectedSkills, selectedAgents, nil
+}
+
+func targetRemovesHook(t *model.Target, name string) bool {
+	if t == nil {
+		return false
+	}
+	for _, rem := range t.Remove {
+		cat, itemID := model.ParseRemoveEntry(rem)
+		if cat == "hook" && itemID == name {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveTargetLivBin(t *model.Target, home string) string {
+	binDir := strings.TrimRight(t.BinDir, "/")
+	if binDir == "" {
+		binDir = "~/.local/bin"
+	}
+	if home != "" {
+		if binDir == "~" {
+			binDir = home
+		} else if strings.HasPrefix(binDir, "~/") {
+			binDir = home + binDir[1:]
+		}
+	}
+	return binDir + "/liv"
+}
+
+func buildLiveryIdentitySkillshareHook(t *model.Target, tnames []string, home string) map[string]any {
+	livBin := resolveTargetLivBin(t, home)
+	bindings := map[string]any{}
+	seen := map[string]bool{}
+	for _, tn := range tnames {
+		canon := tn
+		if a, ok := HookAliases[tn]; ok {
+			canon = a
+		}
+		if (canon != "claude" && canon != "codex") || seen[canon] {
+			continue
+		}
+		seen[canon] = true
+		bindings[canon] = map[string]any{
+			"events": map[string]any{
+				"SessionStart": []any{
+					map[string]any{
+						"hooks": []any{
+							map[string]any{
+								"type":    "command",
+								"command": livBin + " hook " + canon + " session-start",
+								"timeout": 5,
+							},
+						},
+					},
+				},
+				"UserPromptSubmit": []any{
+					map[string]any{
+						"hooks": []any{
+							map[string]any{
+								"type":    "command",
+								"command": livBin + " hook " + canon + " user-prompt-submit",
+								"timeout": 5,
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+	if len(bindings) == 0 {
+		return nil
+	}
+	return map[string]any{
+		"description": "Livery verifiable agent identity & dynamic role/agent doc injection",
+		"bindings":    bindings,
+	}
 }

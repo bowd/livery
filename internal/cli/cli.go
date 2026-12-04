@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -71,6 +70,8 @@ func Run(args []string) int {
 	// Hidden internal plumbing
 	case "_remote":
 		return remote.RunAgentStdio()
+	case "_agent":
+		return cmdInternalAgent(rest)
 	case "_secret-helper", "secret-helper":
 		return cmdSecretHelper(rest)
 	case "hook":
@@ -113,6 +114,9 @@ func Run(args []string) int {
 		return cmdApps(rest)
 
 	default:
+		if _, ok := model.FindAgentSpec(optionalRepoRoot(), cmd); ok {
+			return cmdNamedAgent(cmd, rest)
+		}
 		fmt.Fprintf(os.Stderr, "liv: unknown command %q (run `liv --help`)\n", cmd)
 		return 2
 	}
@@ -127,9 +131,12 @@ Launch a harness (forwards all trailing arguments verbatim):
   liv <harness>                       list profiles for that harness
 
 Identity & agents:
+  liv <name> [status|deploy|pause|resume|reload|attach|migrate]
+                                      persistent agent shortcut (from agents/<name>.toml)
   liv id [whoami|verify|meta|docs|handoff]
                                       in-session verified identity, metadata, docs & handoffs
-  liv agent [ls|restart]              list running Herdr agents & restart stale sessions
+  liv agent [ls|define|adopt|restart|...]
+                                      list/manage persistent & running agents
 
 Fleet control plane (prefix with -c <ctx> to target any context):
   liv ui [--port 19400] [--no-open]   open the Livery Meta-UI
@@ -1176,232 +1183,7 @@ func openBrowser(u string) {
 	}
 }
 
-// --- Running Agents Lifecycle (`liv agent`) -----------------------------------------------------
-
-func cmdAgent(args []string) int {
-	sub := "ls"
-	rest := args
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub = args[0]
-		rest = args[1:]
-	} else if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
-		sub = "help"
-	}
-
-	switch sub {
-	case "-h", "--help", "help":
-		fmt.Print(`usage: liv agent [ls|restart]
-
-Commands:
-  liv agent [ls] [--stale] [--json]
-      list running Herdr agents across local & remote machines (--stale filters to outdated binaries)
-  liv agent restart [--force] [--detach] [--cancel] [--poll 3s] [--timeout 30m] [--json] <address...|all-stale|all>
-      restart running Herdr agents on updated harness binaries with exact session resume
-`)
-		return 0
-
-	case "ls", "list":
-		fs := flag.NewFlagSet("agent ls", flag.ContinueOnError)
-		staleOnly := fs.Bool("stale", false, "only show agents running older harness binaries (or scheduled restarts)")
-		jsonOut := fs.Bool("json", false, "output JSON")
-		if err := fs.Parse(rest); err != nil {
-			return 2
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		agents := fleet.CheckRunningAgentsWithOptions(ctx, nil, fleet.CheckAgentsOptions{
-			IncludeResumeInfo: *jsonOut,
-			UseProbeCache:     !*staleOnly && !*jsonOut,
-			CacheRefreshTTL:   15 * time.Second,
-			OnStaleCache:      fleet.SpawnDetachedAgentRefresh,
-		})
-		if *jsonOut {
-			if *staleOnly {
-				filtered := make([]fleet.RunningAgent, 0)
-				for _, a := range agents {
-					if a.Stale || a.Scheduled != nil {
-						filtered = append(filtered, a)
-					}
-				}
-				agents = filtered
-			}
-			b, _ := json.MarshalIndent(agents, "", "  ")
-			fmt.Println(string(b))
-			return 0
-		}
-		stale := 0
-		shown := 0
-		for _, a := range agents {
-			if a.Stale {
-				stale++
-			}
-			if *staleOnly && !a.Stale && a.Scheduled == nil {
-				continue
-			}
-			shown++
-			mark := "✓"
-			if a.Stale {
-				mark = "↻"
-			}
-			schedNote := ""
-			if a.Scheduled != nil {
-				schedNote = fmt.Sprintf("  [%s: %s]", a.Scheduled.Status, a.Scheduled.Message)
-			}
-			verInfo := a.RunningVersion
-			if a.Reason != "" {
-				verInfo = a.Reason
-			}
-			fmt.Printf("  %s %-22s %-8s %-8s %-26s %s%s\n", mark, a.Address, a.Harness, a.State, a.Where, verInfo, schedNote)
-		}
-		if shown > 0 {
-			fmt.Println()
-		}
-		fmt.Printf("Running agents: %d total, %d on old harness binaries.\n", len(agents), stale)
-		if stale > 0 {
-			fmt.Println("Run `liv agent restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
-		}
-		return 0
-
-	case "_refresh":
-		unlock := fleet.TryAcquireAgentRefreshLock()
-		if unlock == nil {
-			return 0
-		}
-		defer unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_ = fleet.CheckRunningAgentsWithOptions(ctx, nil, fleet.CheckAgentsOptions{
-			IncludeResumeInfo: false,
-			UseProbeCache:     false,
-		})
-		return 0
-
-	case "restart":
-		fs := flag.NewFlagSet("agent restart", flag.ContinueOnError)
-		force := fs.Bool("force", false, "interrupt and restart immediately even if agent is working")
-		detach := fs.Bool("detach", false, "schedule background idle-poller and return immediately")
-		worker := fs.Bool("worker", false, "internal detached worker mode")
-		cancelFlag := fs.Bool("cancel", false, "cancel scheduled restart(s) for <address|all>")
-		poll := fs.Duration("poll", 3*time.Second, "poll interval while waiting for idle")
-		timeout := fs.Duration("timeout", 30*time.Minute, "max time to wait for idle before giving up")
-		jsonOut := fs.Bool("json", false, "output JSON")
-		if err := fs.Parse(rest); err != nil {
-			return 2
-		}
-		targets := fs.Args()
-		if *cancelFlag {
-			if len(targets) == 0 {
-				targets = []string{"all"}
-			}
-			n := 0
-			for _, addr := range targets {
-				n += fleet.CancelScheduledRestart(addr)
-			}
-			if *jsonOut {
-				b, _ := json.MarshalIndent(map[string]any{"canceled": n}, "", "  ")
-				fmt.Println(string(b))
-			} else {
-				fmt.Printf("Canceled %d scheduled restart(s).\n", n)
-			}
-			return 0
-		}
-		if len(targets) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: liv agent restart [--force] [--detach] [--cancel] <address...|all-stale>")
-			return 2
-		}
-
-		// Expand "all-stale" / "all" to current running agents
-		var addrs []string
-		seen := map[string]bool{}
-		for _, a := range targets {
-			if a == "all-stale" || a == "all" {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				agents := fleet.CheckRunningAgentsWithOptions(ctx, nil, fleet.CheckAgentsOptions{IncludeResumeInfo: false})
-				cancel()
-				for _, ag := range agents {
-					if (a == "all" || ag.Stale) && !seen[ag.Address] {
-						seen[ag.Address] = true
-						addrs = append(addrs, ag.Address)
-					}
-				}
-			} else if !seen[a] {
-				seen[a] = true
-				addrs = append(addrs, a)
-			}
-		}
-		if len(addrs) == 0 {
-			if *jsonOut {
-				fmt.Println(`{"restarts":[],"count":0}`)
-			} else {
-				fmt.Println("No stale running agents to restart.")
-			}
-			return 0
-		}
-
-		opts := fleet.RestartOptions{
-			Force:        *force,
-			PollInterval: *poll,
-			Timeout:      *timeout,
-		}
-		if *detach && !*worker {
-			var scheduled []*fleet.ScheduledRestart
-			rc := 0
-			for i, addr := range addrs {
-				if i > 0 {
-					time.Sleep(400 * time.Millisecond)
-				}
-				sr, err := fleet.SpawnDetachedRestart(addr, opts)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "liv agent restart %s: %v\n", addr, err)
-					rc = 1
-					continue
-				}
-				scheduled = append(scheduled, sr)
-			}
-			if *jsonOut {
-				b, _ := json.MarshalIndent(map[string]any{"restarts": scheduled, "count": len(scheduled)}, "", "  ")
-				fmt.Println(string(b))
-			} else {
-				for _, sr := range scheduled {
-					fmt.Printf("  ↻ %-22s scheduled (%s, pid %d)\n", sr.Address, sr.Mode, sr.WorkerPID)
-				}
-			}
-			return rc
-		}
-
-		// Synchronous / worker execution
-		var results []*fleet.ScheduledRestart
-		rc := 0
-		for _, addr := range addrs {
-			if !*worker {
-				fleet.CancelScheduledRestart(addr)
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), *timeout+2*time.Minute)
-			sr, err := fleet.RestartAgent(ctx, addr, opts)
-			cancel()
-			if sr != nil {
-				results = append(results, sr)
-			}
-			if err != nil {
-				if !*jsonOut {
-					fmt.Fprintf(os.Stderr, "  ✗ %-22s %v\n", addr, err)
-				}
-				rc = 1
-			} else if !*jsonOut {
-				fmt.Printf("  ✓ %-22s %s (%s)\n", sr.Address, sr.Message, sr.ResumeCmd)
-			}
-		}
-		if *jsonOut {
-			b, _ := json.MarshalIndent(map[string]any{"restarts": results, "count": len(results)}, "", "  ")
-			fmt.Println(string(b))
-		}
-		return rc
-
-	default:
-		fmt.Fprintf(os.Stderr, "liv agent: unknown subcommand %q (expected ls, restart)\n", sub)
-		return 2
-	}
-}
+// --- Running & Persistent Agents (`liv agent`) implemented in agent_cmd.go ----------------------
 
 // --- Fleet Binary Updates (`liv update`) --------------------------------------------------------
 

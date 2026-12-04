@@ -212,6 +212,46 @@ func CheckRepo(root string) []string {
 		checkNoSecretLiterals(l.Raw, where, "", &errs)
 	}
 
+	// Persistent Agents (`agents/<name>.toml`): reserved names, references, and no secret literals
+	for name, ag := range repo.Agents {
+		where := fmt.Sprintf("agents/%s.toml", name)
+		if err := ValidateAgentName(ag.Name); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %s", where, err.Error()))
+		}
+		if !containsStr(Harnesses, ag.Harness) {
+			errs = append(errs, fmt.Sprintf("%s: harness must be one of %v, not %q", where, Harnesses, ag.Harness))
+		}
+		if ag.Profile != "" && containsStr(Harnesses, ag.Harness) {
+			foundProf := false
+			for _, l := range repo.Launchers {
+				if l.Harness == ag.Harness && (l.Profile == ag.Profile || l.ID == ag.Profile) {
+					foundProf = true
+					break
+				}
+			}
+			if !foundProf {
+				errs = append(errs, fmt.Sprintf("%s: unknown %s profile %q", where, ag.Harness, ag.Profile))
+			}
+		}
+		if ag.Target != "" && !seenTargets[ag.Target] {
+			errs = append(errs, fmt.Sprintf("%s: unknown target %q (not in inventory.toml)", where, ag.Target))
+		}
+		for _, r := range ag.Roles {
+			if !agentRoleRe.MatchString(strings.TrimSpace(r)) {
+				errs = append(errs, fmt.Sprintf("%s: invalid role %q", where, r))
+			}
+		}
+		for k := range ag.Meta {
+			if reservedAgentMetaKeys[k] {
+				errs = append(errs, fmt.Sprintf("%s: meta.%s is a reserved operator key", where, k))
+			}
+		}
+		if ag.Workspace.Mode != "" && ag.Workspace.Mode != "isolated" && ag.Workspace.Mode != "shared" {
+			errs = append(errs, fmt.Sprintf("%s: workspace.mode must be isolated or shared, not %q", where, ag.Workspace.Mode))
+		}
+		checkNoSecretLiterals(ag.Raw, where, "", &errs)
+	}
+
 	// Deduplicate preserving order
 	sort.Strings(errs)
 	var uniq []string

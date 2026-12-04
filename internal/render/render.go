@@ -736,6 +736,261 @@ func RenderLaunchers(repo *model.Repo, t *model.Target, launcherIDs []string) ([
 	return items, nil
 }
 
+// RenderAgents distributes declarative `agents/<name>.toml` definitions to `~/.local/share/livery/agents/`
+// so synced target hosts have local persistent agent specs available without a full repo checkout.
+func RenderAgents(repo *model.Repo, _ *model.Target) ([]*Item, error) {
+	if len(repo.Agents) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(repo.Agents))
+	for n := range repo.Agents {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	items := make([]*Item, 0, len(names))
+	for _, name := range names {
+		spec := repo.Agents[name]
+		if spec == nil {
+			continue
+		}
+		var b []byte
+		var err error
+		if spec.Path != "" {
+			b, err = os.ReadFile(spec.Path)
+		}
+		if err != nil || len(b) == 0 {
+			b = []byte(model.FormatAgentSpecTOML(spec))
+		}
+		src := "agents/" + name + ".toml"
+		if spec.Source != "" {
+			src = fmt.Sprintf("source:%s/agents/%s.toml", spec.Source, name)
+		}
+		items = append(items, &Item{
+			Kind:    "file",
+			Path:    "~/.local/share/livery/agents/" + name + ".toml",
+			Sources: []string{src},
+			Content: b,
+			Mode:    "644",
+			Role:    "agent-spec",
+			Entry:   name,
+		})
+	}
+	return items, nil
+}
+
+func targetRemovesIdentityHook(t *model.Target) bool {
+	if t == nil {
+		return false
+	}
+	if t.ExternalHook("livery-identity") {
+		return true
+	}
+	for _, rem := range t.Remove {
+		cat, itemID := model.ParseRemoveEntry(rem)
+		if cat == "hook" && itemID == "livery-identity" {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveLivBinForHome(binDir, home string) string {
+	binDir = strings.TrimRight(strings.TrimSpace(binDir), "/")
+	if binDir == "" {
+		binDir = "~/.local/bin"
+	}
+	if home != "" {
+		if binDir == "~" {
+			binDir = home
+		} else if strings.HasPrefix(binDir, "~/") {
+			binDir = home + binDir[1:]
+		}
+	}
+	return binDir + "/liv"
+}
+
+func renderAGYIdentityHooksJSON(livBin string) []byte {
+	doc := map[string]any{
+		"livery": map[string]any{
+			"PreInvocation": []any{
+				map[string]any{
+					"command": livBin + " hook agy pre-invocation",
+					"timeout": 5,
+					"type":    "command",
+				},
+			},
+		},
+	}
+	b, _ := json.MarshalIndent(doc, "", "  ")
+	return append(b, '\n')
+}
+
+func renderOpenCodeIdentityPluginTS(livBin string) []byte {
+	return []byte(fmt.Sprintf(`// Managed by livery — verifiable agent identity & dynamic role/agent doc injection.
+// Fast-paths to no-op in <1ms when LIVERY_IDENTITY_ID is unset; fail-safe on any error.
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+
+const CONFIGURED_LIV_BIN = %q;
+const HOOK_TIMEOUT_MS = 5000;
+const MAX_BUFFER_BYTES = 512 * 1024;
+
+function resolveLivBin(): string {
+  if (CONFIGURED_LIV_BIN && existsSync(CONFIGURED_LIV_BIN)) {
+    return CONFIGURED_LIV_BIN;
+  }
+  return "liv";
+}
+
+function runLiveryHook(payload: Record<string, unknown>): Promise<{ additionalContext?: string }> {
+  if (!process.env.LIVERY_IDENTITY_ID) {
+    return Promise.resolve({});
+  }
+  return new Promise((resolve) => {
+    try {
+      const child = execFile(
+        resolveLivBin(),
+        ["hook", "opencode", "pre-invocation"],
+        { timeout: HOOK_TIMEOUT_MS, maxBuffer: MAX_BUFFER_BYTES, env: process.env },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve({});
+            return;
+          }
+          try {
+            const parsed = JSON.parse(stdout.trim());
+            if (parsed && typeof parsed === "object") {
+              resolve(parsed);
+              return;
+            }
+          } catch {
+            // fail-safe
+          }
+          resolve({});
+        }
+      );
+      if (child.stdin) {
+        child.stdin.end(JSON.stringify(payload));
+      }
+    } catch {
+      resolve({});
+    }
+  });
+}
+
+const LiveryPlugin = async (ctx: { directory?: string; worktree?: string }) => {
+  const cwd = ctx?.directory || ctx?.worktree || process.cwd();
+  return {
+    "experimental.chat.system.transform": async (
+      input: { sessionID?: string },
+      output: { system?: string[] }
+    ) => {
+      if (!process.env.LIVERY_IDENTITY_ID) return;
+      const res = await runLiveryHook({
+        sessionID: input?.sessionID || "",
+        directory: cwd,
+      });
+      if (typeof res.additionalContext === "string" && res.additionalContext.length > 0) {
+        if (!Array.isArray(output.system)) {
+          output.system = [];
+        }
+        output.system.push(res.additionalContext);
+      }
+    },
+  };
+};
+
+export default LiveryPlugin;
+`, livBin))
+}
+
+// RenderIdentityHooks emits native hook/plugin files for Antigravity (`agy`) and OpenCode
+// on targets that have those harnesses enabled. (Claude & Codex hooks are wired via
+// `CompileEnvSkillshareConfig` into stock skillshare's hooks.entries.)
+func RenderIdentityHooks(repo *model.Repo, t *model.Target, launcherIDs []string) ([]*Item, error) {
+	if !t.SkillshareManageHooks || targetRemovesIdentityHook(t) {
+		return nil, nil
+	}
+	wantAGY := false
+	wantOpenCode := false
+	for _, st := range t.EffectiveSkillshareTargets() {
+		switch strings.ToLower(strings.TrimSpace(st)) {
+		case "agy", "antigravity", "gemini":
+			wantAGY = true
+		case "opencode":
+			wantOpenCode = true
+		}
+	}
+	for _, lid := range launcherIDs {
+		if l := repo.Launchers[lid]; l != nil {
+			switch l.Harness {
+			case "agy":
+				wantAGY = true
+			case "opencode":
+				wantOpenCode = true
+			}
+		}
+	}
+	for _, ag := range repo.Agents {
+		if ag != nil && (ag.Target == "" || ag.Target == t.ID) {
+			switch ag.Harness {
+			case "agy":
+				wantAGY = true
+			case "opencode":
+				wantOpenCode = true
+			}
+		}
+	}
+
+	livBin := resolveLivBinForHome(t.BinDir, "~")
+	var items []*Item
+	if wantAGY {
+		pluginJSON := []byte("{\n  \"description\": \"Livery verifiable agent identity and dynamic role/agent document injection.\",\n  \"name\": \"livery\"\n}\n")
+		items = append(items,
+			&Item{
+				Kind: "file", Path: "~/.gemini/config/plugins/livery/plugin.json",
+				Sources: []string{"inventory.toml"}, Content: pluginJSON, Mode: "644",
+				Role: "identity-hook", Entry: "agy-plugin",
+			},
+			&Item{
+				Kind: "file", Path: "~/.gemini/config/plugins/livery/hooks.json",
+				Sources: []string{"inventory.toml"}, Content: renderAGYIdentityHooksJSON(livBin), Mode: "644",
+				Role: "identity-hook", Entry: "agy-hooks",
+				Spec: map[string]any{"harness": "agy", "bin_dir": t.BinDir},
+			},
+		)
+	}
+	if wantOpenCode {
+		items = append(items, &Item{
+			Kind: "file", Path: "~/.config/opencode/plugins/livery.ts",
+			Sources: []string{"inventory.toml"}, Content: renderOpenCodeIdentityPluginTS(livBin), Mode: "644",
+			Role: "identity-hook", Entry: "opencode-plugin",
+			Spec: map[string]any{"harness": "opencode", "bin_dir": t.BinDir},
+		})
+	}
+	return items, nil
+}
+
+// FinalizeIdentityHooks expands target `$HOME` into AGY/OpenCode hook binary paths once probed.
+func FinalizeIdentityHooks(items []*Item, home string) {
+	if strings.TrimSpace(home) == "" {
+		return
+	}
+	for _, it := range items {
+		if it.Role != "identity-hook" || it.Spec == nil {
+			continue
+		}
+		binDir, _ := it.Spec["bin_dir"].(string)
+		livBin := resolveLivBinForHome(binDir, home)
+		switch it.Spec["harness"] {
+		case "agy":
+			it.Content = renderAGYIdentityHooksJSON(livBin)
+		case "opencode":
+			it.Content = renderOpenCodeIdentityPluginTS(livBin)
+		}
+	}
+}
+
 // RenderTarget compiles all items for one target.
 func RenderTarget(repo *model.Repo, t *model.Target) (*Rendered, error) {
 	frags, _, err := repo.Resolve(t)
@@ -765,6 +1020,14 @@ func RenderTarget(repo *model.Repo, t *model.Target) (*Rendered, error) {
 	if err != nil {
 		return nil, err
 	}
+	agentItems, err := RenderAgents(repo, t)
+	if err != nil {
+		return nil, err
+	}
+	idHookItems, err := RenderIdentityHooks(repo, t, launchers)
+	if err != nil {
+		return nil, err
+	}
 
 	skillItems, skillNames, err := RenderSkillshareBundle(repo, t, nil, mcps, hooks)
 	if err != nil {
@@ -781,6 +1044,8 @@ func RenderTarget(repo *model.Repo, t *model.Target) (*Rendered, error) {
 	all = append(all, overlayItems...)
 	all = append(all, entryItems...)
 	all = append(all, launcherItems...)
+	all = append(all, agentItems...)
+	all = append(all, idHookItems...)
 
 	seen := map[string]bool{}
 	for _, it := range all {

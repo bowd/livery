@@ -345,7 +345,14 @@ func (s *Store) Mint(opts MintOptions) (*Record, string, error) {
 
 			ag.State = "running"
 			ag.ActiveIdentityID = rec.ID
-			ag.HerdrTerminal = rec.HerdrTerminal
+			ag.RootPID = rec.RootPID
+			ag.RootProcStart = rec.RootProcStart
+			if rec.HerdrTerminal != "" {
+				ag.Runtime = "herdr"
+				ag.HerdrTerminal = rec.HerdrTerminal
+			} else if ag.Runtime == "" {
+				ag.Runtime = "direct"
+			}
 			ag.Harness = rec.Harness
 			ag.Profile = rec.Profile
 			ag.CWD = rec.CWD
@@ -361,6 +368,219 @@ func (s *Store) Mint(opts MintOptions) (*Record, string, error) {
 		return nil, "", err
 	}
 	return rec, rawToken, nil
+}
+
+// GetAgentState returns the persistent runtime state for `<name>`, or (nil, nil) if none exists.
+func (s *Store) GetAgentState(name string) (*AgentState, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, nil
+	}
+	var out *AgentState
+	err := s.withLock(func() error {
+		ag, err := readAgentStateFile(s.agentStatePath(name))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		out = ag
+		return nil
+	})
+	return out, err
+}
+
+// ListAgentStates returns all persistent agent runtime records from `<stateDir>/agents/*.json`.
+func (s *Store) ListAgentStates() ([]*AgentState, error) {
+	var out []*AgentState
+	err := s.withLock(func() error {
+		entries, err := os.ReadDir(s.agentsDir())
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			ag, err := readAgentStateFile(filepath.Join(s.agentsDir(), e.Name()))
+			if err == nil && ag != nil {
+				out = append(out, ag)
+			}
+		}
+		return nil
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, err
+}
+
+// UpsertAgentState atomically modifies or creates `agents/<name>.json` under the store flock.
+func (s *Store) UpsertAgentState(name string, mutate func(ag *AgentState) error) (*AgentState, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("agent name is required")
+	}
+	var res *AgentState
+	err := s.withLock(func() error {
+		ap := s.agentStatePath(name)
+		ag, err := readAgentStateFile(ap)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if ag == nil {
+			ag = &AgentState{
+				SchemaVersion: SchemaVersion,
+				Name:          name,
+				State:         "stopped",
+				Meta:          map[string]any{},
+			}
+		}
+		if ag.Meta == nil {
+			ag.Meta = map[string]any{}
+		}
+		if err := mutate(ag); err != nil {
+			return err
+		}
+		ag.SchemaVersion = SchemaVersion
+		ag.Name = name
+		ag.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		if err := writeJSON0600(ap, ag); err != nil {
+			return err
+		}
+		res = ag
+		return nil
+	})
+	return res, err
+}
+
+// DeleteAgentState removes `agents/<name>.json` (used by `liv agent rm --purge-state`).
+func (s *Store) DeleteAgentState(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	return s.withLock(func() error {
+		err := os.Remove(s.agentStatePath(name))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	})
+}
+
+// WriteAgentHandoff writes an operator-provided migration handoff markdown file for `<name>`
+// and records its path in `agents/<name>.json` (`pending_handoff`) for one-shot SessionStart injection.
+func (s *Store) WriteAgentHandoff(name, content string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("agent name is required")
+	}
+	if len(content) > MaxDocBytes {
+		return "", fmt.Errorf("handoff exceeds max size (%d bytes)", MaxDocBytes)
+	}
+	var outPath string
+	err := s.withLock(func() error {
+		p := filepath.Join(s.handoffsDir(), name+"-pending.md")
+		if err := atomicWriteFile0600(p, []byte(content)); err != nil {
+			return err
+		}
+		ap := s.agentStatePath(name)
+		ag, err := readAgentStateFile(ap)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if ag == nil {
+			ag = &AgentState{
+				SchemaVersion: SchemaVersion,
+				Name:          name,
+				State:         "stopped",
+				Meta:          map[string]any{},
+			}
+		}
+		ag.PendingHandoff = p
+		ag.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		if err := writeJSON0600(ap, ag); err != nil {
+			return err
+		}
+		outPath = p
+		return nil
+	})
+	return outPath, err
+}
+
+// ArchiveAgentSession archives the active session into `agents/<name>.json`'s `sessions[]`
+// history (optionally copying any pending handoff into a timestamped archive file) and clears
+// `active_session_id` so the next launch starts a fresh session under the same agent identity.
+func (s *Store) ArchiveAgentSession(name, reason string) (*AgentState, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("agent name is required")
+	}
+	var res *AgentState
+	err := s.withLock(func() error {
+		ap := s.agentStatePath(name)
+		ag, err := readAgentStateFile(ap)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if ag == nil {
+			ag = &AgentState{
+				SchemaVersion: SchemaVersion,
+				Name:          name,
+				State:         "stopped",
+				Meta:          map[string]any{},
+			}
+		}
+		now := time.Now().UTC()
+		nowStr := now.Format(time.RFC3339)
+		archivedHandoff := ""
+		if ag.PendingHandoff != "" {
+			if b, rerr := os.ReadFile(ag.PendingHandoff); rerr == nil && len(b) > 0 {
+				archPath := filepath.Join(s.handoffsDir(), fmt.Sprintf("%s-%s.md", name, now.Format("20060102T150405Z")))
+				if werr := atomicWriteFile0600(archPath, b); werr == nil {
+					archivedHandoff = archPath
+				}
+			}
+		}
+		if ag.ActiveSessionID != "" || ag.ActiveIdentityID != "" {
+			startedAt := ag.UpdatedAt
+			if ag.ActiveIdentityID != "" {
+				if rec, rerr := readRecordFile(s.identityPath(ag.ActiveIdentityID)); rerr == nil && rec != nil {
+					if rec.CreatedAt != "" {
+						startedAt = rec.CreatedAt
+					}
+					rec.State = "closed"
+					rec.UpdatedAt = nowStr
+					_ = writeJSON0600(s.identityPath(rec.ID), rec)
+				}
+			}
+			ag.Sessions = append(ag.Sessions, SessionArchive{
+				IdentityID:  ag.ActiveIdentityID,
+				SessionID:   ag.ActiveSessionID,
+				Harness:     ag.Harness,
+				CWD:         ag.CWD,
+				StartedAt:   startedAt,
+				EndedAt:     nowStr,
+				Reason:      reason,
+				HandoffPath: archivedHandoff,
+			})
+		}
+		ag.State = "stopped"
+		ag.ActiveIdentityID = ""
+		ag.ActiveSessionID = ""
+		ag.RootPID = 0
+		ag.RootProcStart = ""
+		ag.UpdatedAt = nowStr
+		if err := writeJSON0600(ap, ag); err != nil {
+			return err
+		}
+		res = ag
+		return nil
+	})
+	return res, err
 }
 
 func (s *Store) verifyUnlocked(id, token string, opts VerifyOptions) (*Record, error) {

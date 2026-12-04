@@ -132,6 +132,7 @@ func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) 
 	tp.LivCommit = resp.LivCommit
 	render.FinalizeOverlayMCP(rend.Items, tp.Home)
 	render.FinalizeSkillshareConfig(repo, t, rend.Items, tp.Home)
+	render.FinalizeIdentityHooks(rend.Items, tp.Home)
 
 	livePaths := map[string]remote.LiveEntry{}
 	if rawPaths, err := json.Marshal(resp.Result["paths"]); err == nil {

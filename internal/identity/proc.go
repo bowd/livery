@@ -27,6 +27,22 @@ func ProcessStartID(pid int) string {
 	return ""
 }
 
+// IsProcessAlive returns true when pid currently exists and (when expectedStart is non-empty)
+// still matches its recorded process start-time token, preventing PID-reuse false positives.
+func IsProcessAlive(pid int, expectedStart string) bool {
+	if pid <= 0 {
+		return false
+	}
+	info, ok := readProcInfo(pid)
+	if !ok {
+		return false
+	}
+	if expectedStart != "" && info.start != "" && info.start != expectedStart {
+		return false
+	}
+	return true
+}
+
 // IsAncestorPID verifies that rootPID is either callerPID itself or an ancestor of callerPID,
 // and (when expectedStart is non-empty) that rootPID's process start token still matches.
 func IsAncestorPID(callerPID, rootPID int, expectedStart string) bool {

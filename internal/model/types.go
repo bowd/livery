@@ -14,7 +14,7 @@ var (
 	LauncherModes   = []string{"direct", "shadow", "isolated"}
 	Transports      = []string{"stdio", "http"}
 	EntryKinds      = []string{"codex-mcp", "claude-mcp", "hook", "codex-setting", "herdr-program", "t3-provider"}
-	WatchedPaths    = []string{"prompts", "profiles", "skills", "projects", "mcp", "hooks", "launchers", "inventory.toml"}
+	WatchedPaths    = []string{"prompts", "profiles", "skills", "projects", "mcp", "hooks", "launchers", "agents", "inventory.toml"}
 	SecretishKeys   = []string{"env", "headers", "http_headers", "token", "secret", "password", "authorization", "api_key", "apikey"}
 
 	DefaultHookFiles = map[string]string{
@@ -87,6 +87,7 @@ type Target struct {
 	SkillshareManageHooks  bool
 	SkillshareGitRemote    string
 	SkillshareBranchPrefix string
+	SecretBackend          string // optional override ("file" | "keychain"); avoids GUI Keychain on headless OS users
 }
 
 func (t *Target) IsLocal() bool {
@@ -319,6 +320,7 @@ type Repo struct {
 	MCP             map[string]*McpServer
 	Hooks           map[string]*HookSpec
 	Launchers       map[string]*LauncherSpec
+	Agents          map[string]*AgentSpec
 }
 
 type CatalogSkill struct {

@@ -98,6 +98,9 @@ type AgentState struct {
 	State            string           `json:"state"` // "running" | "paused" | "stopped"
 	ActiveIdentityID string           `json:"active_identity_id,omitempty"`
 	ActiveSessionID  string           `json:"active_session_id,omitempty"`
+	Runtime          string           `json:"runtime,omitempty"` // "direct" | "herdr"
+	RootPID          int              `json:"root_pid,omitempty"`
+	RootProcStart    string           `json:"root_proc_start,omitempty"`
 	HerdrTerminal    string           `json:"herdr_terminal,omitempty"`
 	HerdrMachine     string           `json:"herdr_machine,omitempty"`
 	Harness          string           `json:"harness,omitempty"`

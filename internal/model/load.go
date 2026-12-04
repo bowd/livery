@@ -121,6 +121,7 @@ func LoadRepo(root string) (*Repo, error) {
 		MCP:       map[string]*McpServer{},
 		Hooks:     map[string]*HookSpec{},
 		Launchers: map[string]*LauncherSpec{},
+		Agents:    map[string]*AgentSpec{},
 	}
 	if err := r.loadInventory(); err != nil {
 		return nil, err
@@ -141,6 +142,9 @@ func LoadRepo(root string) (*Repo, error) {
 		return nil, err
 	}
 	if err := r.loadLaunchers(); err != nil {
+		return nil, err
+	}
+	if err := r.loadAgents(); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -366,6 +370,7 @@ func (r *Repo) loadInventory() error {
 			SkillshareManageHooks:  asBool(tm, "skillshare_manage_hooks", asBool(d, "skillshare_manage_hooks", true)),
 			SkillshareGitRemote:    strings.TrimSpace(asString(tm, "skillshare_git_remote", asString(d, "skillshare_git_remote", ""))),
 			SkillshareBranchPrefix: strings.TrimSpace(asString(tm, "skillshare_branch_prefix", asString(d, "skillshare_branch_prefix", "env/"))),
+			SecretBackend:          strings.TrimSpace(asString(tm, "secret_backend", asString(d, "secret_backend", ""))),
 		}
 		r.Targets = append(r.Targets, t)
 	}
