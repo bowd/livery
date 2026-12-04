@@ -163,3 +163,62 @@ func TestParseExitBannerSessionID(t *testing.T) {
 		t.Fatalf("opencode banner = %q", got)
 	}
 }
+
+func TestBuildResumeArgvWithProfileEnvAndLegacyShims(t *testing.T) {
+	// 1. Live envProfile preserves `liv claude gateway` even when launched inside interactive fish with NO --mcp-config in fgArgv
+	got := BuildResumeCommandWithProfile(
+		"claude",
+		[]string{"/usr/bin/fish", "-l"},
+		[]string{"/home/dev/.local/bin/claude", "--dangerously-skip-permissions"},
+		"/home/dev/proj",
+		"/home/dev/proj",
+		"229e9211-80a2-47d7-9d36-5bc5c3b54ae4",
+		"gateway",
+	)
+	want := "liv claude gateway --dangerously-skip-permissions --resume 229e9211-80a2-47d7-9d36-5bc5c3b54ae4"
+	if got != want {
+		t.Fatalf("envProfile claude resume = %q, want %q", got, want)
+	}
+
+	// 2. Live envProfile overrides stale tab startup argv (tab originally opened with `liv claude personal`, user later ran `liv claude gateway`)
+	gotSwitch := BuildResumeCommandWithProfile(
+		"claude",
+		[]string{"/usr/bin/fish", "-lic", "command $argv[2..]; exec $argv[1] -li", "/usr/bin/fish", "liv", "claude", "personal"},
+		[]string{"/home/dev/.local/bin/claude"},
+		"/home/dev/proj",
+		"/home/dev/proj",
+		"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"gateway",
+	)
+	wantSwitch := "liv claude gateway --resume aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	if gotSwitch != wantSwitch {
+		t.Fatalf("switched profile = %q, want %q", gotSwitch, wantSwitch)
+	}
+
+	// 3. Legacy shim `claude-gateway` in termArgv still resolves to `liv claude gateway`
+	gotShim := BuildResumeCommandWithProfile(
+		"claude",
+		[]string{"sh", "-c", "exec fish -lic ...", "sh", "claude-gateway", "--dangerously-skip-permissions"},
+		[]string{"/home/dev/.local/bin/claude", "--dangerously-skip-permissions"},
+		"/home/dev/proj",
+		"/home/dev/proj",
+		"11111111-2222-3333-4444-555555555555",
+		"",
+	)
+	wantShim := "liv claude gateway --dangerously-skip-permissions --resume 11111111-2222-3333-4444-555555555555"
+	if gotShim != wantShim {
+		t.Fatalf("legacy shim = %q, want %q", gotShim, wantShim)
+	}
+
+	// 4. Background-shell-only status matcher matches Claude idle-with-bg-shell messages and not active tool work
+	for _, m := range []string{"1 shell still running", "2 shells still running"} {
+		if !bgShellOnlyStatusRe.MatchString(m) {
+			t.Fatalf("expected bgShellOnlyStatusRe to match %q", m)
+		}
+	}
+	for _, m := range []string{"Reading /tmp/file.md", "Running bash command", "Working"} {
+		if bgShellOnlyStatusRe.MatchString(m) {
+			t.Fatalf("did not expect bgShellOnlyStatusRe to match %q", m)
+		}
+	}
+}

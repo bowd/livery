@@ -3,6 +3,7 @@ package fleet
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -259,6 +260,7 @@ type hcGetOut struct {
 	Status *struct {
 		App   string `json:"app"`
 		State string `json:"state"`
+		Msg   string `json:"msg"`
 	} `json:"status"`
 }
 
@@ -287,10 +289,13 @@ type binMeta struct {
 }
 
 type procMeta struct {
+	RealPID   int
 	Exe       string
 	AgeS      int64
 	Start     int64
 	SessionID string
+	Profile   string
+	Argv      []string
 }
 
 func probeMachineProcs(ctx context.Context, hcBin, machine string, pids []int) machineProcProbe {
@@ -362,15 +367,116 @@ find_claude_session() {
   done
   return 1
 }
+is_shell_name() {
+  b=$(basename "$1" 2>/dev/null || echo "$1")
+  case "$b" in
+    sh|bash|dash|zsh|fish|ksh|ash|csh|tcsh) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+find_harness_child_linux() {
+  cur="$1"
+  depth="${2:-0}"
+  [ "$depth" -ge 4 ] && return 1
+  kids=$(ps -o pid= --ppid "$cur" 2>/dev/null || true)
+  for k in $kids; do
+    kexe=$(readlink "/proc/$k/exe" 2>/dev/null || true)
+    kcomm=$(cat "/proc/$k/comm" 2>/dev/null || true)
+    case "$kexe $kcomm" in
+      *claude*|*codex*|*agy*|*opencode*|*antigravity*)
+        if ! is_shell_name "$kexe" && ! is_shell_name "$kcomm"; then
+          printf '%%s\n' "$k"
+          return 0
+        fi ;;
+    esac
+    if is_shell_name "$kexe" || is_shell_name "$kcomm"; then
+      if found=$(find_harness_child_linux "$k" $((depth + 1))); then
+        printf '%%s\n' "$found"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+find_harness_child_mac() {
+  cur="$1"
+  depth="${2:-0}"
+  [ "$depth" -ge 4 ] && return 1
+  kids=$(pgrep -P "$cur" 2>/dev/null || true)
+  for k in $kids; do
+    kcmd=$(ps -o comm= -p "$k" 2>/dev/null || true)
+    kargs=$(ps -o args= -p "$k" 2>/dev/null || true)
+    case "$kcmd $kargs" in
+      *claude*|*codex*|*agy*|*opencode*|*antigravity*)
+        if ! is_shell_name "$kcmd"; then
+          printf '%%s\n' "$k"
+          return 0
+        fi ;;
+    esac
+    if is_shell_name "$kcmd"; then
+      if found=$(find_harness_child_mac "$k" $((depth + 1))); then
+        printf '%%s\n' "$found"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+extract_profile_from_kv() {
+  prof=""
+  gw=0
+  while IFS= read -r kv; do
+    case "$kv" in
+      CLAUDE_CONFIG_DIR=*/homes/claude/*)
+        id=${kv#*/homes/claude/}
+        id=${id%%%%/*}
+        prof=${id#claude-}
+        [ -n "$prof" ] && break ;;
+      CODEX_HOME=*/homes/codex/*)
+        id=${kv#*/homes/codex/}
+        id=${id%%%%/*}
+        prof=${id#codex-}
+        [ -n "$prof" ] && break ;;
+      OPENCODE_CONFIG_DIR=*/homes/opencode/*)
+        id=${kv#*/homes/opencode/}
+        id=${id%%%%/*}
+        prof=${id#opencode-}
+        [ -n "$prof" ] && break ;;
+      ANTHROPIC_BASE_URL=http*)
+        gw=1 ;;
+    esac
+  done
+  if [ -n "$prof" ]; then
+    printf '%%s\n' "$prof"
+  elif [ "$gw" -eq 1 ]; then
+    printf 'gateway\n'
+  fi
+}
 if [ -n %q ]; then
   if [ "$OS" = "linux" ]; then
     for pid in %s; do
+      rpid="$pid"
       exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
-      age=$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)
+      if is_shell_name "$exe"; then
+        if child=$(find_harness_child_linux "$pid" 0); then
+          rpid="$child"
+          exe=$(readlink "/proc/$rpid/exe" 2>/dev/null || true)
+          printf 'REALPID|%%s|%%s\n' "$pid" "$rpid"
+          if [ -r "/proc/$rpid/cmdline" ]; then
+            ab64=$(base64 < "/proc/$rpid/cmdline" 2>/dev/null | tr -d '\n' || true)
+            [ -n "$ab64" ] && printf 'ARGVB64|%%s|%%s\n' "$pid" "$ab64"
+          fi
+        fi
+      fi
+      age=$(ps -o etimes= -p "$rpid" 2>/dev/null | tr -d ' ' || echo 0)
       printf 'PROC|%%s|%%s|%%s\n' "$pid" "$age" "$exe"
-      sess=$(find_claude_session "$pid" || true)
-      if [ -z "$sess" ] && [ -d "/proc/$pid/fd" ]; then
-        for fd in "/proc/$pid/fd"/*; do
+      if [ -r "/proc/$rpid/environ" ]; then
+        prof=$(tr '\0' '\n' < "/proc/$rpid/environ" 2>/dev/null | extract_profile_from_kv || true)
+        [ -n "$prof" ] && printf 'PROF|%%s|%%s\n' "$pid" "$prof"
+      fi
+      sess=$(find_claude_session "$rpid" || true)
+      if [ -z "$sess" ] && [ -d "/proc/$rpid/fd" ]; then
+        for fd in "/proc/$rpid/fd"/*; do
           t=$(readlink "$fd" 2>/dev/null || true)
           case "$t" in
             */antigravity-cli/conversations/*.db*|*/antigravity-cli/brain/*)
@@ -385,14 +491,26 @@ if [ -n %q ]; then
       [ -n "$sess" ] && printf 'SESS|%%s|%%s\n' "$pid" "$sess"
     done
   else
-    # macOS: batch lsof for txt paths + open session/conversation files + ps elapsed time
+    # macOS: batch lsof for txt paths + open session/conversation files + ps elapsed time & env profile
     for pid in %s; do
-      et=$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ' || true)
-      exe=$(lsof -a -p "$pid" -d txt -Fn 2>/dev/null | awk '/^n/ { p=substr($0,2); if (p ~ /(claude|codex|agy|opencode)/ && p !~ /\.(dylib|so|node|sqlite|db|lock)/) { print p; exit } }' || true)
+      rpid="$pid"
+      pcomm=$(ps -o comm= -p "$pid" 2>/dev/null || true)
+      if is_shell_name "$pcomm"; then
+        if child=$(find_harness_child_mac "$pid" 0); then
+          rpid="$child"
+          printf 'REALPID|%%s|%%s\n' "$pid" "$rpid"
+          cargs=$(ps -o args= -p "$rpid" 2>/dev/null || true)
+          [ -n "$cargs" ] && printf 'ARGVS|%%s|%%s\n' "$pid" "$cargs"
+        fi
+      fi
+      et=$(ps -o etime= -p "$rpid" 2>/dev/null | tr -d ' ' || true)
+      exe=$(lsof -a -p "$rpid" -d txt -Fn 2>/dev/null | awk '/^n/ { p=substr($0,2); if (p ~ /(claude|codex|agy|opencode)/ && p !~ /\.(dylib|so|node|sqlite|db|lock)/) { print p; exit } }' || true)
       printf 'PROCMAC|%%s|%%s|%%s\n' "$pid" "$et" "$exe"
-      sess=$(find_claude_session "$pid" || true)
+      prof=$(ps eww -o command= -p "$rpid" 2>/dev/null | tr ' ' '\n' | extract_profile_from_kv || true)
+      [ -n "$prof" ] && printf 'PROF|%%s|%%s\n' "$pid" "$prof"
+      sess=$(find_claude_session "$rpid" || true)
       if [ -z "$sess" ]; then
-        sess=$(lsof -a -p "$pid" -Fn 2>/dev/null | awk '/^n/ {
+        sess=$(lsof -a -p "$rpid" -Fn 2>/dev/null | awk '/^n/ {
           p=substr($0,2);
           if (index(p, "antigravity-cli/conversations/") > 0 || index(p, "antigravity-cli/brain/") > 0) {
             s=p;
@@ -451,12 +569,61 @@ fi
 			}
 			continue
 		}
+		if strings.HasPrefix(ln, "REALPID|") {
+			parts := strings.SplitN(ln, "|", 3)
+			if len(parts) == 3 {
+				pid, _ := strconv.Atoi(parts[1])
+				rpid, _ := strconv.Atoi(parts[2])
+				if pid > 0 && rpid > 0 {
+					pm := res.Procs[pid]
+					pm.RealPID = rpid
+					res.Procs[pid] = pm
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(ln, "ARGVB64|") {
+			parts := strings.SplitN(ln, "|", 3)
+			if len(parts) == 3 {
+				pid, _ := strconv.Atoi(parts[1])
+				if raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(parts[2])); err == nil && pid > 0 {
+					var argv []string
+					for _, seg := range bytes.Split(raw, []byte{0}) {
+						if len(seg) > 0 {
+							argv = append(argv, string(seg))
+						}
+					}
+					if len(argv) > 0 {
+						pm := res.Procs[pid]
+						pm.Argv = argv
+						res.Procs[pid] = pm
+					}
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(ln, "ARGVS|") {
+			parts := strings.SplitN(ln, "|", 3)
+			if len(parts) == 3 {
+				pid, _ := strconv.Atoi(parts[1])
+				if fields := strings.Fields(parts[2]); len(fields) > 0 && pid > 0 {
+					pm := res.Procs[pid]
+					pm.Argv = fields
+					res.Procs[pid] = pm
+				}
+			}
+			continue
+		}
 		if strings.HasPrefix(ln, "PROC|") {
 			parts := strings.SplitN(ln, "|", 4)
 			if len(parts) == 4 {
 				pid, _ := strconv.Atoi(parts[1])
 				age, _ := strconv.ParseInt(parts[2], 10, 64)
-				res.Procs[pid] = procMeta{Exe: parts[3], AgeS: age, Start: nowEpoch - age}
+				pm := res.Procs[pid]
+				pm.Exe = parts[3]
+				pm.AgeS = age
+				pm.Start = nowEpoch - age
+				res.Procs[pid] = pm
 			}
 			continue
 		}
@@ -470,6 +637,19 @@ fi
 				pm.AgeS = age
 				pm.Start = nowEpoch - age
 				res.Procs[pid] = pm
+			}
+			continue
+		}
+		if strings.HasPrefix(ln, "PROF|") {
+			parts := strings.SplitN(ln, "|", 3)
+			if len(parts) == 3 {
+				pid, _ := strconv.Atoi(parts[1])
+				prof := strings.TrimSpace(parts[2])
+				if pid > 0 && prof != "" {
+					pm := res.Procs[pid]
+					pm.Profile = prof
+					res.Procs[pid] = pm
+				}
 			}
 			continue
 		}
@@ -694,42 +874,51 @@ func isLiveryInjectedCodexConfig(kv string) bool {
 // BuildResumeArgv constructs the argv slice to relaunch the harness preserving its Livery profile,
 // permission/model flags, and resuming the exact sessionID when known (or --continue / resume --last).
 func BuildResumeArgv(harness string, termArgv, fgArgv []string, sessionID string) []string {
+	return BuildResumeArgvWithProfile(harness, termArgv, fgArgv, sessionID, "")
+}
+
+func liveryBaseForProfile(harness, prof string) []string {
+	prof = strings.TrimSpace(prof)
+	if prof == "" || strings.HasPrefix(prof, "-") {
+		return nil
+	}
+	base := []string{"liv", harness, prof}
+	if harness == "codex" {
+		base = append(base, "--no-daemon")
+	}
+	return base
+}
+
+func extractLegacyShimProfile(harness, tok string) string {
+	bn := filepath.Base(strings.Trim(tok, `"' ;&|`))
+	prefix := harness + "-"
+	if !strings.HasPrefix(bn, prefix) {
+		return ""
+	}
+	prof := strings.TrimPrefix(bn, prefix)
+	if prof == "" || strings.HasPrefix(prof, "-") || strings.ContainsAny(prof, "/\\ ") {
+		return ""
+	}
+	// Avoid false positives on helper scripts like claude-code / codex-cli
+	switch prof {
+	case "code", "cli", "bin", "wrapper":
+		return ""
+	}
+	return prof
+}
+
+// BuildResumeArgvWithProfile constructs the relaunch argv, preferring live process envProfile
+// (probed from CLAUDE_CONFIG_DIR / CODEX_HOME / OPENCODE_CONFIG_DIR) over fgArgv markers and
+// terminal startup argv so switching profiles inside a shell tab is always preserved accurately.
+func BuildResumeArgvWithProfile(harness string, termArgv, fgArgv []string, sessionID, envProfile string) []string {
 	var base []string
 
-	// 1. Check if terminal originally started via `liv <harness> <profile>` (directly or inside sh -c / fish -lic)
-	for i := 0; i+2 < len(termArgv); i++ {
-		if filepath.Base(termArgv[i]) == "liv" && launcher.NormalizeHarnessName(termArgv[i+1]) == harness {
-			base = []string{"liv", harness, termArgv[i+2]}
-			if harness == "codex" {
-				base = append(base, "--no-daemon")
-			}
-			break
-		}
+	// 1. Highest fidelity: live process environment profile (CLAUDE_CONFIG_DIR / CODEX_HOME / etc.)
+	if envProfile != "" {
+		base = liveryBaseForProfile(harness, envProfile)
 	}
-	if len(base) == 0 {
-		for _, tok := range termArgv {
-			if !strings.Contains(tok, "liv") {
-				continue
-			}
-			fields := strings.Fields(tok)
-			for i := 0; i+2 < len(fields); i++ {
-				if filepath.Base(fields[i]) == "liv" && launcher.NormalizeHarnessName(fields[i+1]) == harness {
-					prof := strings.Trim(fields[i+2], `"' ;&|`)
-					if prof != "" && !strings.HasPrefix(prof, "-") {
-						base = []string{"liv", harness, prof}
-						if harness == "codex" {
-							base = append(base, "--no-daemon")
-						}
-						break
-					}
-				}
-			}
-			if len(base) > 0 {
-				break
-			}
-		}
-	}
-	// 2. Otherwise inspect fgArgv for Livery shadow home markers (e.g. homes/claude/claude-gateway)
+
+	// 2. Live foreground argv markers (e.g. --mcp-config=.../homes/claude/claude-gateway/... or codex company provider)
 	if len(base) == 0 {
 		for _, a := range fgArgv {
 			marker := "/homes/" + harness + "/"
@@ -738,22 +927,55 @@ func BuildResumeArgv(harness string, termArgv, fgArgv []string, sessionID string
 					rest := a[idx+len(marker):]
 					id := strings.SplitN(rest, "/", 2)[0]
 					prof := strings.TrimPrefix(id, harness+"-")
-					if prof != "" {
-						base = []string{"liv", harness, prof}
-						if harness == "codex" {
-							base = append(base, "--no-daemon")
-						}
+					if b := liveryBaseForProfile(harness, prof); len(b) > 0 {
+						base = b
 						break
 					}
 				}
 			}
 			if harness == "codex" && strings.Contains(a, `model_provider="company"`) {
-				base = []string{"liv", "codex", "gateway", "--no-daemon"}
+				base = liveryBaseForProfile("codex", "gateway")
 				break
 			}
 		}
 	}
-	// 3. Fallback: launch via binary name directly (preserves direct non-gateway OAuth sessions)
+
+	// 3. Terminal startup argv (`liv <harness> <profile>` or legacy shim `<harness>-<profile>`)
+	if len(base) == 0 {
+		for i := 0; i+2 < len(termArgv); i++ {
+			if filepath.Base(termArgv[i]) == "liv" && launcher.NormalizeHarnessName(termArgv[i+1]) == harness {
+				if b := liveryBaseForProfile(harness, termArgv[i+2]); len(b) > 0 {
+					base = b
+					break
+				}
+			}
+		}
+	}
+	if len(base) == 0 {
+		for _, tok := range termArgv {
+			if strings.Contains(tok, "liv") {
+				fields := strings.Fields(tok)
+				for i := 0; i+2 < len(fields); i++ {
+					if filepath.Base(fields[i]) == "liv" && launcher.NormalizeHarnessName(fields[i+1]) == harness {
+						prof := strings.Trim(fields[i+2], `"' ;&|`)
+						if b := liveryBaseForProfile(harness, prof); len(b) > 0 {
+							base = b
+							break
+						}
+					}
+				}
+				if len(base) > 0 {
+					break
+				}
+			}
+			if prof := extractLegacyShimProfile(harness, tok); prof != "" {
+				base = liveryBaseForProfile(harness, prof)
+				break
+			}
+		}
+	}
+
+	// 4. Fallback: launch via binary name directly (preserves direct non-gateway OAuth sessions)
 	if len(base) == 0 {
 		switch harness {
 		case "codex":
@@ -902,7 +1124,12 @@ func BuildResumeCommand(harness string, termArgv, fgArgv []string, termCWD, fgCW
 
 // BuildResumeCommandWithSession builds the shell resume command using an explicit sessionID when known.
 func BuildResumeCommandWithSession(harness string, termArgv, fgArgv []string, termCWD, fgCWD, sessionID string) string {
-	cmd := formatArgvShell(BuildResumeArgv(harness, termArgv, fgArgv, sessionID))
+	return BuildResumeCommandWithProfile(harness, termArgv, fgArgv, termCWD, fgCWD, sessionID, "")
+}
+
+// BuildResumeCommandWithProfile builds the shell resume command using explicit sessionID and probed envProfile.
+func BuildResumeCommandWithProfile(harness string, termArgv, fgArgv []string, termCWD, fgCWD, sessionID, envProfile string) string {
+	cmd := formatArgvShell(BuildResumeArgvWithProfile(harness, termArgv, fgArgv, sessionID, envProfile))
 	if fgCWD != "" && fgCWD != termCWD {
 		cmd = "cd " + shellQuoteArg(fgCWD) + " && " + cmd
 	}
@@ -1013,6 +1240,14 @@ func CheckRunningAgents(ctx context.Context, latest map[string]string) []Running
 		pr := probes[c.machine]
 		bm := pr.Bins[h]
 		pm := pr.Procs[g.Foreground.PID]
+		effArgv := g.Foreground.Argv
+		if len(pm.Argv) > 0 {
+			effArgv = pm.Argv
+		}
+		effPID := g.Foreground.PID
+		if pm.RealPID > 0 {
+			effPID = pm.RealPID
+		}
 		stale, runVer, reason := EvaluateAgentStaleness(h, g.Foreground.Name, pm, bm)
 		where := c.where
 		if where == "" && g.Labels != nil {
@@ -1024,9 +1259,9 @@ func CheckRunningAgents(ctx context.Context, latest map[string]string) []Running
 		}
 		sessID := pm.SessionID
 		if sessID == "" {
-			sessID = ExtractArgvSessionID(h, g.Foreground.Argv)
+			sessID = ExtractArgvSessionID(h, effArgv)
 		}
-		resumeCmd := BuildResumeCommandWithSession(h, g.Argv, g.Foreground.Argv, g.CWD, cwd, sessID)
+		resumeCmd := BuildResumeCommandWithProfile(h, g.Argv, effArgv, g.CWD, cwd, sessID, pm.Profile)
 		ra := RunningAgent{
 			Address:          c.addr,
 			Machine:          c.machine,
@@ -1034,7 +1269,7 @@ func CheckRunningAgents(ctx context.Context, latest map[string]string) []Running
 			Title:            g.Title,
 			Harness:          h,
 			State:            state,
-			PID:              g.Foreground.PID,
+			PID:              effPID,
 			CWD:              cwd,
 			RunningExe:       pm.Exe,
 			RunningVersion:   runVer,
@@ -1065,6 +1300,35 @@ type RestartOptions struct {
 	Force        bool
 	PollInterval time.Duration
 	Timeout      time.Duration
+}
+
+var bgShellOnlyStatusRe = regexp.MustCompile(`(?i)^\d+\s+shells?\s+still\s+running$`)
+
+// isAgentIdleForRestart returns true when the harness has finished its active turn.
+// Claude Code with a lingering background shell (e.g. `hyp wait`) reports state="working",
+// msg="1 shell still running" even while sitting idle at `❯`; we confirm no active spinner
+// ("esc to interrupt") appears on screen before treating it as idle.
+func isAgentIdleForRestart(ctx context.Context, hcBin, addr string, cur *hcGetOut) (bool, string) {
+	st := "idle"
+	msg := ""
+	if cur != nil && cur.Status != nil {
+		if cur.Status.State != "" {
+			st = cur.Status.State
+		}
+		msg = strings.TrimSpace(cur.Status.Msg)
+	}
+	if st == "idle" || st == "done" {
+		return true, st
+	}
+	if st == "working" && bgShellOnlyStatusRe.MatchString(msg) {
+		if out, err := exec.CommandContext(ctx, hcBin, "read", addr, "--lines", "10").Output(); err == nil {
+			clean := strings.ToLower(stripANSI(string(out)))
+			if !strings.Contains(clean, "esc to interrupt") {
+				return true, "idle (bg shell)"
+			}
+		}
+	}
+	return false, st
 }
 
 // RestartAgent waits until the Herdr agent at addr is idle/done (unless opts.Force is true),
@@ -1113,12 +1377,22 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 	if !isRemote {
 		machine = ""
 	}
-	preSessID := ExtractArgvSessionID(harness, g.Foreground.Argv)
-	if preSessID == "" && g.Foreground.PID > 0 {
+	preSessID := ""
+	envProfile := ""
+	effFGArgv := g.Foreground.Argv
+	if g.Foreground.PID > 0 {
 		pr := probeMachineProcs(ctx, hcBin, machine, []int{g.Foreground.PID})
-		preSessID = pr.Procs[g.Foreground.PID].SessionID
+		pm := pr.Procs[g.Foreground.PID]
+		if len(pm.Argv) > 0 {
+			effFGArgv = pm.Argv
+		}
+		envProfile = pm.Profile
+		preSessID = pm.SessionID
 	}
-	resumeCmd := BuildResumeCommandWithSession(harness, g.Argv, g.Foreground.Argv, g.CWD, cwd, preSessID)
+	if preSessID == "" {
+		preSessID = ExtractArgvSessionID(harness, effFGArgv)
+	}
+	resumeCmd := BuildResumeCommandWithProfile(harness, g.Argv, effFGArgv, g.CWD, cwd, preSessID, envProfile)
 
 	sr := &ScheduledRestart{
 		Address:   addr,
@@ -1143,11 +1417,8 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 			_ = UpsertScheduledRestart(sr)
 			return sr, fmt.Errorf("%s: terminal no longer live", addr)
 		}
-		st := "idle"
-		if cur.Status != nil && cur.Status.State != "" {
-			st = cur.Status.State
-		}
-		if opts.Force || st == "idle" || st == "done" {
+		idleNow, st := isAgentIdleForRestart(ctx, hcBin, addr, cur)
+		if opts.Force || idleNow {
 			g = cur
 			break
 		}
@@ -1171,19 +1442,31 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 		}
 	}
 
-	// Refresh CWD and pre-exit per-PID session ID right before exiting (handles sessions started/switched while waiting)
+	// Refresh CWD, real child argv, env profile, and pre-exit per-PID session ID right before exiting
 	if g.Foreground.CWD != "" {
 		cwd = g.Foreground.CWD
 	}
 	oldPID := g.Foreground.PID
+	killPID := oldPID
+	effFGArgv = g.Foreground.Argv
 	if oldPID > 0 {
 		pr := probeMachineProcs(ctx, hcBin, machine, []int{oldPID})
-		if s := pr.Procs[oldPID].SessionID; s != "" {
-			preSessID = s
+		pm := pr.Procs[oldPID]
+		if pm.RealPID > 0 {
+			killPID = pm.RealPID
+		}
+		if len(pm.Argv) > 0 {
+			effFGArgv = pm.Argv
+		}
+		if pm.Profile != "" {
+			envProfile = pm.Profile
+		}
+		if pm.SessionID != "" {
+			preSessID = pm.SessionID
 		}
 	}
 	if preSessID == "" {
-		preSessID = ExtractArgvSessionID(harness, g.Foreground.Argv)
+		preSessID = ExtractArgvSessionID(harness, effFGArgv)
 	}
 
 	// Phase 2: Gracefully exit old harness so it flushes state & prints its resume banner
@@ -1237,6 +1520,13 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 			}
 			break
 		}
+		// If oldPID was a non-interactive shell wrapper (sh -c "liv ...; exec $SHELL -l"),
+		// exiting the child harness lets `exec` replace sh in-place with the SAME PID!
+		if killPID != oldPID && (cur.Status == nil || cur.Status.App == "") {
+			droppedToShell = true
+			shellPID = cur.Foreground.PID
+			break
+		}
 		// Escalate exit keystrokes gently if initial exit didn't close the TUI
 		if attempt == 4 {
 			switch harness {
@@ -1249,11 +1539,11 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 			default:
 				_ = exec.CommandContext(ctx, hcBin, "keys", addr, "ctrl+d").Run()
 			}
-		} else if attempt == 12 && opts.Force && oldPID > 0 {
+		} else if attempt == 12 && opts.Force && killPID > 0 {
 			if isRemote {
-				_ = exec.CommandContext(ctx, hcBin, "exec", "--on", machine, "--", "kill", "-TERM", strconv.Itoa(oldPID)).Run()
+				_ = exec.CommandContext(ctx, hcBin, "exec", "--on", machine, "--", "kill", "-TERM", strconv.Itoa(killPID)).Run()
 			} else {
-				_ = syscall.Kill(oldPID, syscall.SIGTERM)
+				_ = syscall.Kill(killPID, syscall.SIGTERM)
 			}
 		}
 	}
@@ -1272,8 +1562,8 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 			finalSessID = bannerID
 		}
 	}
-	resumeArgv := BuildResumeArgv(harness, g.Argv, g.Foreground.Argv, finalSessID)
-	resumeCmd = BuildResumeCommandWithSession(harness, g.Argv, g.Foreground.Argv, g.CWD, cwd, finalSessID)
+	resumeArgv := BuildResumeArgvWithProfile(harness, g.Argv, effFGArgv, finalSessID, envProfile)
+	resumeCmd = BuildResumeCommandWithProfile(harness, g.Argv, effFGArgv, g.CWD, cwd, finalSessID, envProfile)
 	sr.SessionID = finalSessID
 	sr.ResumeCmd = resumeCmd
 
@@ -1407,8 +1697,17 @@ func respawnFinishedTerminal(ctx context.Context, hcBin, oldAddr, machine string
 		runArgs = append(runArgs, "--label", k+"="+g.Labels[k])
 	}
 
-	shellCmd := formatArgvShell(resumeArgv) + `; exec "${SHELL:-/bin/sh}" -l`
-	runArgs = append(runArgs, "--", "sh", "-c", shellCmd)
+	// Wrap in an interactive login shell (`-lic`, matching herdr-app's tab wrapper) so job control
+	// gives the harness its own foreground process group (`TPGID == harness.PID`) and exiting drops
+	// cleanly into an interactive shell for future in-place restarts.
+	wrapper := `shell=${SHELL:-/bin/sh}
+case "${shell##*/}" in
+  fish) exec "$shell" -lic 'command $argv[2..]; exec $argv[1] -li' "$shell" "$@" ;;
+  sh|bash|zsh|dash|ksh) exec "$shell" -lic '"$@"; exec "$0" -li' "$shell" "$@" ;;
+  *) exec sh -ic '"$@"; exec "${SHELL:-sh}" -i' sh "$@" ;;
+esac`
+	runArgs = append(runArgs, "--", "sh", "-c", wrapper, "sh")
+	runArgs = append(runArgs, resumeArgv...)
 
 	out, err := exec.CommandContext(ctx, hcBin, runArgs...).Output()
 	if err != nil {
