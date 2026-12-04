@@ -23,7 +23,6 @@ import (
 	"github.com/bowd/livery/internal/launcher"
 	"github.com/bowd/livery/internal/model"
 	"github.com/bowd/livery/internal/remote"
-	"github.com/bowd/livery/internal/render"
 	"github.com/bowd/livery/internal/secrets"
 	"github.com/bowd/livery/internal/skillshare"
 	"github.com/bowd/livery/internal/ui"
@@ -53,8 +52,8 @@ func Run(args []string) int {
 	cmd := rem[0]
 	rest := rem[1:]
 
-	// Direct harness launch: `liv <claude|codex|opencode|openclaw|agy> <profile> [args...]`
-	// Accept `antigravity` as an alias for `agy`. Zero flag parsing after <profile>: every trailing argument is passed verbatim!
+	// Direct harness launch: `liv <claude|codex|opencode|openclaw|agy> [--dry-run] [--role <r>] [profile] [args...]`
+	// Accept `antigravity` as an alias for `agy`. Zero flag parsing after pre-flags/profile: trailing args pass verbatim.
 	if cmd == "antigravity" {
 		cmd = "agy"
 	}
@@ -69,76 +68,51 @@ func Run(args []string) int {
 	case "version", "--version", "-v":
 		fmt.Printf("liv %s (%s %s)\n", version.Version, version.Commit, version.Date)
 		return 0
+
+	// Hidden internal plumbing
 	case "_remote":
 		return remote.RunAgentStdio()
+	case "_secret-helper", "secret-helper":
+		return cmdSecretHelper(rest)
 	case "hook":
 		return cmdHook(rest)
+
+	// Identity & running agents
 	case "id":
 		return cmdID(rest)
-	case "ctx", "context":
-		return cmdCtx(rest)
-	case "source", "sources":
-		return cmdSource(rest)
-	case "promote":
-		return cmdPromote(rest)
-	case "run":
-		return cmdRun(rest)
-	case "list", "ls":
-		return cmdList(rest)
-	case "show":
-		return cmdShow(rest)
-	case "dry-run":
-		return cmdDryRun(rest)
-	case "login":
-		return cmdLogin(rest)
-	case "status":
-		return cmdStatus(rest)
-	case "secret":
-		return cmdSecret(rest)
-	case "secret-helper":
-		return cmdSecretHelper(rest)
-	case "secrets":
-		return cmdFleetSecrets(rest)
+	case "agent":
+		return cmdAgent(rest)
+
+	// Fleet control plane
 	case "ui":
 		return cmdUI(rest)
-	case "check":
-		return cmdCheck(rest)
 	case "plan":
 		return cmdPlan(rest)
 	case "sync":
 		return cmdSync(rest)
 	case "pull":
 		return cmdPull(rest)
-	case "drift":
-		return cmdDrift(rest)
-	case "migrate":
-		return cmdMigrate(rest)
-	case "audit":
-		return cmdAudit(rest)
+	case "check":
+		return cmdCheck(rest)
 	case "doctor":
 		return cmdDoctor(rest)
-	case "matrix":
-		return cmdMatrix(rest)
-	case "env":
-		return cmdEnv(rest)
-	case "herdr":
-		return cmdHerdr(rest)
-	case "onboard":
-		return cmdOnboard(rest)
+	case "ctx":
+		return cmdCtx(rest)
+	case "source":
+		return cmdSource(rest)
+
+	// Resources, updates & companion apps
 	case "profile":
 		return cmdProfile(rest)
-	case "group":
-		return cmdGroup(rest)
-	case "apps":
-		return cmdApps(rest)
-	case "install":
-		return cmdInstall(rest)
-	case "harnesses":
-		return cmdHarnesses(rest)
-	case "skillshare":
-		return cmdSkillshare(rest)
+	case "secret":
+		return cmdSecret(rest)
+	case "env":
+		return cmdEnv(rest)
 	case "update":
 		return cmdUpdate(rest)
+	case "apps":
+		return cmdApps(rest)
+
 	default:
 		fmt.Fprintf(os.Stderr, "liv: unknown command %q (run `liv --help`)\n", cmd)
 		return 2
@@ -148,52 +122,32 @@ func Run(args []string) int {
 func printUsage() {
 	fmt.Print(`livery (liv) — declarative multi-host agent configuration & profile launcher
 
-Launch an agent profile (forwards all trailing arguments verbatim):
-  liv <harness> [--role <r>] [profile] [args...]
-                                      e.g. liv claude --role builder
-                                      e.g. liv claude gateway --dangerously-skip-permissions
-  liv <harness>                       list profiles (claude, codex, opencode, openclaw, agy)
+Launch a harness (forwards all trailing arguments verbatim):
+  liv <harness> [--dry-run] [--role <r>] [profile] [args...]
+                                      claude, codex, opencode, openclaw, agy
+  liv <harness>                       list profiles for that harness
 
-Identity & Hooks (in-session self-service & dynamic role/agent docs):
+Identity & agents:
   liv id [whoami|verify|meta|docs|handoff]
-                                      inspect verified identity, update agent meta, write handoff
-  liv hook <harness> <event>          harness hook entrypoint (session-start|user-prompt-submit|pre-invocation)
+                                      in-session verified identity, metadata, docs & handoffs
+  liv agent [ls|restart]              list running Herdr agents & restart stale sessions
 
-Profiles, groups & onboarding:
-  liv onboard [--apply]               guided setup & follow-up checklist
-  liv profile <new|edit|rm|list|blueprints>
-  liv group <list|set>                manage shared memory/session groups
-  liv apps <status|t3|herdr|openclaw> edit/sync T3 Code, Herdr & OpenClaw configs
-  liv list [--json] [--harness <h>]   list configured launcher profiles
-  liv show <harness> <profile>        show profile metadata and secret refs
-  liv dry-run <harness> <profile> ... print resolved argv & env without executing
-  liv login <harness> <profile>       run interactive OAuth login for a profile
-  liv status                          local liv, profile, secret, and Herdr mod checksum status
-  liv secret <set|check|list|rm|import-t3>
+Fleet control plane (prefix with -c <ctx> to target any context):
+  liv ui [--port 19400] [--no-open]   open the Livery Meta-UI
+  liv plan [--target <id>] [--force]  preview changes across targets
+  liv sync [--target <id>] [--force]  compile & push config + update livery-base
+  liv pull [--status] [--target <id>] inspect target drift (--status) or pull host edits
+  liv check [--audit] [--target <id>] validate repo config, or run skillshare security audit (--audit)
+  liv doctor [--local|--fix]          fleet health check, fast local status (--local), or setup fixes (--fix)
+  liv ctx [list|use|add|rm|show]      manage named control-plane contexts
+  liv source [list|sync|promote]      manage & promote to upstream [sources.*]
 
-Fleet & repo control plane (prefix with -c <ctx> / --context <ctx> to target any context):
-  liv ctx [list|use|add|rm|show]      manage named control-plane contexts (~/.config/livery/contexts.toml)
-  liv source [list|sync]              list or fetch/pull upstream [sources.*] mounted in inventory.toml
-  liv promote <src> <cat:item>        promote a local item onto a clean branch in an upstream source
-  liv ui [--port 19400] [--no-open]   open the Livery Meta-UI (wraps stock skillshare ui)
-  liv plan [--target <id>] [--force]  preview changes across targets (blocks on target drift unless --force)
-  liv sync [--target <id>] [--force]  outward sync: compile & push to environments + tag livery-base / push env branch
-  liv drift [--target <id>]           inspect local changes in environments vs livery-base
-  liv pull [--target <id>] [--dry-run] backward sync: pull host edits into XDG catalog
-  liv migrate [--from <dir>] [--to <dir>] migrate repo data into ~/.local/share/livery
-  liv check                           validate inventory.toml, profiles, skills, hooks, launchers
-  liv audit [--target <id>]           run stock skillshare security audit on skills
-  liv doctor [--target <id>]          check config drift, skillshare, Herdr mod, and secret parity
-  liv matrix                          regenerate provenance/matrix.md
-  liv secrets <status|sync|import-t3> cross-host secret parity & stdin sync
-
-Environments & Herdr mod:
-  liv update [skillshare|harnesses|all] update skillshare and/or harness CLIs across all reachable servers
-  liv harnesses [status|update|agents|restart] check/update harness CLIs & restart stale running Herdr agents
-  liv skillshare [status|update]      check/update skillshare CLI across all servers (+ Herdr skillshare mod)
-  liv install <harness...|all>        install harness CLIs (agy, claude, codex, opencode) locally or with --target/--all
-  liv env <discover|probe|add|remove|bootstrap>
-  liv herdr <status|install-mod|check-mod|checksum|export-mod|uninstall-mod>
+Profiles, secrets, environments & updates:
+  liv profile [list|show|login|new|edit|rm|group|blueprints]
+  liv secret <set|rm|list|check|status|sync|import-t3>
+  liv env <discover|probe|add|rm|bootstrap>
+  liv update [all|harnesses|skillshare] [--check] [--local] [--target <id>]
+  liv apps <status|herdr|t3|openclaw>
   liv version
 `)
 }
@@ -234,7 +188,7 @@ func cmdHarnessLaunch(harness string, args []string) int {
 			fmt.Fprintf(os.Stderr, "No %s profiles configured.\n", harness)
 			return 1
 		}
-		fmt.Printf("Available %s profiles (usage: liv %s [--role <r>] [profile] [args...]):\n", harness, harness)
+		fmt.Printf("Available %s profiles (usage: liv %s [--dry-run] [--role <r>] [profile] [args...]):\n", harness, harness)
 		for _, r := range rows {
 			sec := ""
 			if !r.SecretsOK {
@@ -269,6 +223,10 @@ func cmdHarnessLaunch(harness string, args []string) int {
 			spec = defSpec
 			resolvedProfile = fmt.Sprint(spec["profile"])
 		}
+	}
+
+	if launchOpts.DryRun {
+		return printHarnessDryRun(harness, spec, launchOpts, passArgs, store)
 	}
 
 	// Mint a verifiable ephemeral identity for every `liv`-launched harness invocation.
@@ -310,182 +268,10 @@ func cmdHarnessLaunch(harness string, args []string) int {
 	return 0
 }
 
-func cmdRun(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: liv run <id-or-harness/profile> [--] [args...]")
-		return 2
-	}
-	profiles, store, err := loadProfilesAndStore()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	var spec map[string]any
-	var pass []string
-	if _, ok := launcher.Drivers[args[0]]; ok && len(args) >= 2 {
-		spec, err = launcher.ResolveHarnessProfile(profiles, args[0], args[1])
-		pass = args[2:]
-	} else {
-		spec, err = launcher.ResolveByID(profiles, args[0])
-		pass = args[1:]
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 2
-	}
-	if len(pass) > 0 && pass[0] == "--" {
-		pass = pass[1:]
-	}
-	if err := launcher.ExecProfile(spec, pass, store); err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	return 0
-}
-
-// --- Runtime Profile Inspection -----------------------------------------------------------------
-
-func cmdList(args []string) int {
-	fs := flag.NewFlagSet("list", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "output JSON")
-	harnessFilter := fs.String("harness", "", "filter by harness")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	profiles, store, err := loadProfilesAndStore()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	rows := launcher.ListProfileRows(profiles, store, *harnessFilter)
-	if *asJSON {
-		if rows == nil {
-			rows = []launcher.ProfileListRow{}
-		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(rows)
-		return 0
-	}
-	if len(rows) == 0 {
-		fmt.Println("No launcher profiles found.")
-		return 0
-	}
-	fmt.Printf("%-26s %-16s %-10s %-8s %s\n", "COMMAND", "AUTH", "MODE", "SECRETS", "DESCRIPTION")
-	for _, r := range rows {
-		sec := "ok"
-		if !r.SecretsOK {
-			sec = "MISSING"
-		}
-		fmt.Printf("%-26s %-16s %-10s %-8s %s\n", strings.Join(r.Command, " "), r.AuthMode, r.Mode, sec, r.Description)
-	}
-	return 0
-}
-
-func resolveProfileArgs(profiles map[string]map[string]any, args []string) (map[string]any, []string, error) {
-	if len(args) == 0 {
-		return nil, nil, fmt.Errorf("profile name required (e.g. `claude gateway` or `claude-gateway`)")
-	}
-	if _, ok := launcher.Drivers[args[0]]; ok && len(args) >= 2 {
-		sp, err := launcher.ResolveHarnessProfile(profiles, args[0], args[1])
-		return sp, args[2:], err
-	}
-	sp, err := launcher.ResolveByID(profiles, args[0])
-	return sp, args[1:], err
-}
-
-func cmdShow(args []string) int {
-	profiles, store, err := loadProfilesAndStore()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	spec, _, err := resolveProfileArgs(profiles, args)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 2
-	}
-	h := fmt.Sprint(spec["harness"])
-	drv := launcher.Drivers[h]
-	req := map[string]string{}
-	if drv != nil {
-		req = drv.RequiredSecrets(spec)
-	}
-	secState := map[string]string{}
-	for k, ref := range req {
-		if store.Exists(ref, nil) {
-			secState[k] = ref + " (present)"
-		} else {
-			secState[k] = ref + " (MISSING)"
-		}
-	}
-	out := map[string]any{
-		"id":          spec["id"],
-		"harness":     h,
-		"profile":     spec["profile"],
-		"command":     []string{"liv", h, fmt.Sprint(spec["profile"])},
-		"auth_mode":   spec["auth_mode"],
-		"mode":        spec["mode"],
-		"source":      spec["_source"],
-		"path":        spec["_path"],
-		"description": spec["description"],
-		"secrets":     secState,
-	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(out)
-	return 0
-}
-
-func cmdDryRun(args []string) int {
-	profiles, store, err := loadProfilesAndStore()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	var spec map[string]any
-	var rest []string
-	var launchOpts harnessLaunchOpts
-	var harness string
-	if len(args) > 0 {
-		h := args[0]
-		if h == "antigravity" {
-			h = "agy"
-		}
-		if _, isHarness := launcher.Drivers[h]; isHarness {
-			harness = h
-			pName, opts, pass, perr := parseHarnessLaunchArgs(profiles, h, args[1:])
-			if perr != nil {
-				fmt.Fprintln(os.Stderr, "liv:", perr)
-				return 2
-			}
-			launchOpts = opts
-			rest = pass
-			if pName != "" {
-				spec, err = launcher.ResolveHarnessProfile(profiles, h, pName)
-				if err != nil {
-					fmt.Fprintln(os.Stderr, "liv:", err)
-					return 2
-				}
-			} else if defSpec, ok := launcher.ResolveDefaultHarnessProfile(profiles, h, optionalRepoRoot()); ok {
-				spec = defSpec
-			}
-		}
-	}
-	if spec == nil && harness == "" {
-		spec, rest, err = resolveProfileArgs(profiles, args)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "liv:", err)
-			return 2
-		}
-		if len(rest) > 0 && rest[0] == "--" {
-			rest = rest[1:]
-		}
-		harness = fmt.Sprint(spec["harness"])
-	}
-
+func printHarnessDryRun(harness string, spec map[string]any, launchOpts harnessLaunchOpts, rest []string, store *secrets.Store) int {
 	drv := launcher.Drivers[harness]
 	var plan *launcher.LaunchPlan
+	var err error
 	if spec != nil {
 		plan, err = drv.BuildPlan(spec, rest, launcher.EnvMap(), true)
 		if err != nil {
@@ -538,13 +324,60 @@ func cmdDryRun(args []string) int {
 			"docs":      identity.DiscoverDocs(previewRec, cwd, optionalRepoRoot()),
 		}
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(out)
+	writeCLIJSON(out)
 	return 0
 }
 
-func cmdLogin(args []string) int {
+// --- Profile Inspection & Login (dispatched via `liv profile`) ----------------------------------
+
+func cmdProfileList(args []string) int {
+	fs := flag.NewFlagSet("profile list", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "output JSON")
+	harnessFilter := fs.String("harness", "", "filter by harness")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	profiles, store, err := loadProfilesAndStore()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv:", err)
+		return 1
+	}
+	rows := launcher.ListProfileRows(profiles, store, *harnessFilter)
+	if *asJSON {
+		if rows == nil {
+			rows = []launcher.ProfileListRow{}
+		}
+		writeCLIJSON(rows)
+		return 0
+	}
+	if len(rows) == 0 {
+		fmt.Println("No launcher profiles found.")
+		return 0
+	}
+	fmt.Printf("%-26s %-16s %-10s %-8s %s\n", "COMMAND", "AUTH", "MODE", "SECRETS", "DESCRIPTION")
+	for _, r := range rows {
+		sec := "ok"
+		if !r.SecretsOK {
+			sec = "MISSING"
+		}
+		fmt.Printf("%-26s %-16s %-10s %-8s %s\n", strings.Join(r.Command, " "), r.AuthMode, r.Mode, sec, r.Description)
+	}
+	return 0
+}
+
+func resolveProfileArgs(profiles map[string]map[string]any, args []string) (map[string]any, []string, error) {
+	if len(args) == 0 {
+		return nil, nil, fmt.Errorf("profile name required (e.g. `claude gateway` or `claude-gateway`)")
+	}
+	if _, ok := launcher.Drivers[args[0]]; ok && len(args) >= 2 {
+		sp, err := launcher.ResolveHarnessProfile(profiles, args[0], args[1])
+		return sp, args[2:], err
+	}
+	sp, err := launcher.ResolveByID(profiles, args[0])
+	return sp, args[1:], err
+}
+
+func cmdProfileShow(args []string) int {
 	profiles, store, err := loadProfilesAndStore()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "liv:", err)
@@ -552,7 +385,48 @@ func cmdLogin(args []string) int {
 	}
 	spec, _, err := resolveProfileArgs(profiles, args)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv profile show:", err)
+		return 2
+	}
+	h := fmt.Sprint(spec["harness"])
+	drv := launcher.Drivers[h]
+	req := map[string]string{}
+	if drv != nil {
+		req = drv.RequiredSecrets(spec)
+	}
+	secState := map[string]string{}
+	for k, ref := range req {
+		if store.Exists(ref, nil) {
+			secState[k] = ref + " (present)"
+		} else {
+			secState[k] = ref + " (MISSING)"
+		}
+	}
+	out := map[string]any{
+		"id":          spec["id"],
+		"harness":     h,
+		"profile":     spec["profile"],
+		"command":     []string{"liv", h, fmt.Sprint(spec["profile"])},
+		"auth_mode":   spec["auth_mode"],
+		"mode":        spec["mode"],
+		"source":      spec["_source"],
+		"path":        spec["_path"],
+		"description": spec["description"],
+		"secrets":     secState,
+	}
+	writeCLIJSON(out)
+	return 0
+}
+
+func cmdProfileLogin(args []string) int {
+	profiles, store, err := loadProfilesAndStore()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "liv:", err)
+		return 1
+	}
+	spec, _, err := resolveProfileArgs(profiles, args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv profile login:", err)
 		return 2
 	}
 	if err := launcher.RunLogin(spec, store); err != nil {
@@ -562,50 +436,11 @@ func cmdLogin(args []string) int {
 	return 0
 }
 
-func cmdStatus(_ []string) int {
-	profiles, store, err := loadProfilesAndStore()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	rows := launcher.ListProfileRows(profiles, store, "")
-	ssBin, ssVer := skillshare.LocalVersion("")
-	hs := herdr.Status("")
-	fmt.Printf("livery (liv) %s\n", version.Version)
-	fmt.Printf("  secrets backend : %s\n", store.Backend)
-	fmt.Printf("  profiles loaded : %d\n", len(rows))
-	if ssBin != "" {
-		fmt.Printf("  skillshare      : %s (%s)\n", ssVer, ssBin)
-	} else {
-		fmt.Printf("  skillshare      : not installed\n")
-	}
-	if hs.HerdrPresent {
-		shortExp := hs.ExpectedSHA256
-		if len(shortExp) > 12 {
-			shortExp = shortExp[:12]
-		}
-		state := "outdated"
-		if hs.Installed && hs.UpToDate {
-			state = "up-to-date"
-		} else if !hs.Installed {
-			state = "not-installed"
-		}
-		fmt.Printf("  herdr mod       : %s (sha256:%s, key_bound=%v)\n", state, shortExp, hs.KeyBound)
-	}
-	if r, ctx, err := model.ResolveContextRepo(cliContextOverride, ""); err == nil && r != "" {
-		if ctx != "" {
-			fmt.Printf("  context         : %s\n", ctx)
-		}
-		fmt.Printf("  repo root       : %s\n", r)
-	}
-	return 0
-}
-
-// --- Local Secrets & apiKeyHelper ---------------------------------------------------------------
+// --- Local & Fleet Secrets (`liv secret`) -------------------------------------------------------
 
 func cmdSecretHelper(args []string) int {
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: liv secret-helper <ref>")
+		fmt.Fprintln(os.Stderr, "usage: liv _secret-helper <ref>")
 		return 2
 	}
 	store, err := secrets.NewStore()
@@ -634,7 +469,6 @@ func readSecretHidden(prompt string) (string, error) {
 	fmt.Fprint(os.Stderr, prompt)
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		// Fallback to stdin line read if no /dev/tty
 		sc := bufio.NewScanner(os.Stdin)
 		if sc.Scan() {
 			return strings.TrimRight(sc.Text(), "\r\n"), nil
@@ -660,17 +494,37 @@ func readSecretHidden(prompt string) (string, error) {
 }
 
 func cmdSecret(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: liv secret <set|check|list|rm|import-t3>")
-		return 2
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Print(`usage: liv secret <command>
+
+Local store:
+  liv secret set [--stdin] <name>         store secret in Keychain / 0600 file
+  liv secret rm <name>                    delete a managed secret
+  liv secret list                         list managed secrets
+  liv secret check <name-or-ref>          check whether a secret resolves locally
+  liv secret import-t3 [--dry-run]        import API keys from T3 Code settings
+
+Fleet parity & propagation:
+  liv secret status [--target <id>]       check cross-host HMAC-SHA256 secret parity
+  liv secret sync [--target <id>]         push required store: secrets to targets over SSH stdin
+`)
+		if len(args) == 0 {
+			return 2
+		}
+		return 0
 	}
+	sub := args[0]
+	rest := args[1:]
+
+	if sub == "status" || sub == "sync" {
+		return cmdSecretFleet(sub, rest)
+	}
+
 	store, err := secrets.NewStore()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "liv:", err)
 		return 1
 	}
-	sub := args[0]
-	rest := args[1:]
 	switch sub {
 	case "set":
 		fs := flag.NewFlagSet("secret set", flag.ContinueOnError)
@@ -749,13 +603,117 @@ func cmdSecret(args []string) int {
 	case "import-t3":
 		return cmdImportT3(store, rest)
 	default:
-		fmt.Fprintf(os.Stderr, "liv secret: unknown subcommand %q\n", sub)
+		fmt.Fprintf(os.Stderr, "liv secret: unknown subcommand %q (expected set, rm, list, check, status, sync, import-t3)\n", sub)
+		return 2
+	}
+}
+
+func cmdSecretFleet(sub string, rest []string) int {
+	fs := flag.NewFlagSet("secret "+sub, flag.ContinueOnError)
+	targetID := fs.String("target", "", "single target id")
+	repoFlag := fs.String("repo", "", "path to livery repo")
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+	root, err := mustRepoRoot(*repoFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv:", err)
+		return 1
+	}
+	repo, err := model.LoadRepo(root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv:", err)
+		return 1
+	}
+	targets, err := selectTargets(repo, *targetID)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv:", err)
+		return 2
+	}
+	switch sub {
+	case "status":
+		rows := fleet.CheckSecretsStatus(repo, targets)
+		rc := 0
+		for _, r := range rows {
+			fmt.Printf("== %s (%s)\n", r.Target, r.Backend)
+			if r.Error != "" {
+				fmt.Printf("  [ERR] %s\n", r.Error)
+				rc = 1
+				continue
+			}
+			if len(r.Refs) == 0 {
+				fmt.Println("  (no launcher secrets required)")
+				continue
+			}
+			for _, ref := range r.Refs {
+				tag := "OK "
+				if !ref.OK {
+					tag = "ERR"
+					rc = 1
+				}
+				fmt.Printf("  [%s] %-34s %-16s %s\n", tag, ref.Ref, ref.Profile, ref.Label)
+			}
+		}
+		return rc
+	case "sync":
+		store, err := secrets.NewStore()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		rc := 0
+		for _, t := range targets {
+			refs := fleet.TargetSecretRefs(repo, t)
+			toPush := map[string]string{}
+			for _, item := range refs {
+				scheme, name, err := secrets.ParseRef(item.Ref)
+				if err != nil || scheme != "store" {
+					continue
+				}
+				if _, already := toPush[name]; already {
+					continue
+				}
+				val, err := store.Resolve(item.Ref, nil)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "%s: local secret %s missing (run `liv secret set %s`)\n", t.ID, item.Ref, name)
+					rc = 1
+					continue
+				}
+				toPush[name] = val
+			}
+			if len(toPush) == 0 {
+				continue
+			}
+			resp, err := remote.RunAgent(t, remote.AgentRequest{
+				Op:      "secrets_put",
+				Secrets: toPush,
+			}, 60*time.Second)
+			if err != nil || !resp.OK {
+				msg := ""
+				if err != nil {
+					msg = err.Error()
+				} else {
+					msg = resp.Error
+				}
+				fmt.Fprintf(os.Stderr, "%s: secret sync failed: %s\n", t.ID, msg)
+				rc = 1
+				continue
+			}
+			names := make([]string, 0, len(toPush))
+			for k := range toPush {
+				names = append(names, "store:"+k)
+			}
+			sort.Strings(names)
+			fmt.Printf("== %s: synced %d secret(s) (%s)\n", t.ID, len(names), strings.Join(names, ", "))
+		}
+		return rc
+	default:
 		return 2
 	}
 }
 
 func cmdImportT3(store *secrets.Store, args []string) int {
-	fs := flag.NewFlagSet("import-t3", flag.ContinueOnError)
+	fs := flag.NewFlagSet("secret import-t3", flag.ContinueOnError)
 	t3Dir := fs.String("t3-dir", "", "path to ~/.t3/userdata")
 	dryRun := fs.Bool("dry-run", false, "preview without writing")
 	if err := fs.Parse(args); err != nil {
@@ -791,6 +749,11 @@ func selectTargets(repo *model.Repo, targetID string) ([]*model.Target, error) {
 
 func cmdCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	audit := fs.Bool("audit", false, "run stock skillshare security audit on skills")
+	targetID := fs.String("target", "", "single target id (with --audit)")
+	threshold := fs.String("threshold", "", "severity threshold: critical|high|medium|low (with --audit)")
+	profile := fs.String("profile", "", "audit profile: default|strict|permissive (with --audit)")
+	asJSON := fs.Bool("json", false, "output JSON (with --audit)")
 	repoFlag := fs.String("repo", "", "path to livery repo")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -800,6 +763,41 @@ func cmdCheck(args []string) int {
 		fmt.Fprintln(os.Stderr, "liv:", err)
 		return 1
 	}
+	if *audit {
+		repo, err := model.LoadRepo(root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv:", err)
+			return 1
+		}
+		rep := skillshare.RunAudit(repo, *targetID, *threshold, *profile, "")
+		if *asJSON {
+			writeCLIJSON(rep)
+		} else {
+			fmt.Printf("== skillshare audit (%s)\n", rep.Scope)
+			if rep.Error != "" {
+				fmt.Fprintln(os.Stderr, "  ERROR:", rep.Error)
+			} else {
+				for _, r := range rep.Results {
+					name := fmt.Sprint(r["skillName"])
+					fsList, _ := r["findings"].([]any)
+					if len(fsList) == 0 {
+						fmt.Printf("  [OK ] %s\n", name)
+					} else {
+						fmt.Printf("  [!! ] %s (%d finding(s))\n", name, len(fsList))
+					}
+				}
+				fmt.Printf("  summary: %v\n", rep.Summary)
+			}
+		}
+		if rep.OK {
+			return 0
+		}
+		if rep.RC > 0 {
+			return rep.RC
+		}
+		return 1
+	}
+
 	errs := model.CheckRepo(root)
 	if len(errs) > 0 {
 		for _, e := range errs {
@@ -903,8 +901,10 @@ func cmdSync(args []string) int {
 func cmdPull(args []string) int {
 	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
 	targetID := fs.String("target", "", "single target id")
-	dryRun := fs.Bool("dry-run", false, "preview changes without writing to the repo")
+	statusOnly := fs.Bool("status", false, "inspect local changes on environments vs livery-base without pulling")
+	dryRun := fs.Bool("dry-run", false, "preview pull changes without writing to the repo")
 	delExtra := fs.Bool("delete", false, "delete repo skills absent from the target (default: additive)")
+	asJSON := fs.Bool("json", false, "output JSON (with --status)")
 	repoFlag := fs.String("repo", "", "path to livery repo")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -924,6 +924,45 @@ func cmdPull(args []string) int {
 		fmt.Fprintln(os.Stderr, "liv:", err)
 		return 2
 	}
+
+	if *statusOnly {
+		var reps []fleet.EnvDriftReport
+		hasAny := false
+		for _, t := range targets {
+			r := fleet.InspectEnvDrift(repo, t)
+			reps = append(reps, r)
+			if r.HasDrift || !r.OK {
+				hasAny = true
+			}
+		}
+		if *asJSON {
+			writeCLIJSON(reps)
+		} else {
+			for _, r := range reps {
+				if !r.OK {
+					fmt.Printf("== %s: ERROR %s\n", r.Target, r.Error)
+					continue
+				}
+				if !r.HasBase {
+					fmt.Printf("== %s: no livery-base tag yet (run `liv sync --target %s`)\n", r.Target, r.Target)
+					continue
+				}
+				if !r.HasDrift {
+					fmt.Printf("== %s: clean (livery-base %s)\n", r.Target, r.BaseSHA)
+					continue
+				}
+				fmt.Printf("== %s: %d local change(s) since %s\n", r.Target, len(r.Items), r.BaseSHA)
+				for _, it := range r.Items {
+					fmt.Printf("  [%s/%s] %s — %s (default: %s)\n", it.Category, it.Kind, it.Name, it.Detail, it.DefaultAct)
+				}
+			}
+		}
+		if hasAny {
+			return 1
+		}
+		return 0
+	}
+
 	rc := 0
 	for _, t := range targets {
 		res := fleet.PullTarget(repo, t, *dryRun, *delExtra)
@@ -940,143 +979,23 @@ func cmdPull(args []string) int {
 	return rc
 }
 
-func cmdDrift(args []string) int {
-	fs := flag.NewFlagSet("drift", flag.ContinueOnError)
-	targetID := fs.String("target", "", "single environment id")
-	asJSON := fs.Bool("json", false, "output JSON")
-	repoFlag := fs.String("repo", "", "path to livery data home")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	root, err := mustRepoRoot(*repoFlag)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	repo, err := model.LoadRepo(root)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	targets, err := selectTargets(repo, *targetID)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 2
-	}
-	var reps []fleet.EnvDriftReport
-	hasAny := false
-	for _, t := range targets {
-		r := fleet.InspectEnvDrift(repo, t)
-		reps = append(reps, r)
-		if r.HasDrift || !r.OK {
-			hasAny = true
-		}
-	}
-	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(reps)
-	} else {
-		for _, r := range reps {
-			if !r.OK {
-				fmt.Printf("== %s: ERROR %s\n", r.Target, r.Error)
-				continue
-			}
-			if !r.HasBase {
-				fmt.Printf("== %s: no livery-base tag yet (run `liv sync --target %s`)\n", r.Target, r.Target)
-				continue
-			}
-			if !r.HasDrift {
-				fmt.Printf("== %s: clean (livery-base %s)\n", r.Target, r.BaseSHA)
-				continue
-			}
-			fmt.Printf("== %s: %d local change(s) since %s\n", r.Target, len(r.Items), r.BaseSHA)
-			for _, it := range r.Items {
-				fmt.Printf("  [%s/%s] %s — %s (default: %s)\n", it.Category, it.Kind, it.Name, it.Detail, it.DefaultAct)
-			}
-		}
-	}
-	if hasAny {
-		return 1
-	}
-	return 0
-}
-
-func cmdMigrate(args []string) int {
-	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
-	fromDir := fs.String("from", ".", "source repo directory")
-	toDir := fs.String("to", model.DefaultDataHome(), "destination XDG data home")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if err := fleet.MigrateToXDG(*fromDir, *toDir); err != nil {
-		fmt.Fprintln(os.Stderr, "liv migrate:", err)
-		return 1
-	}
-	fmt.Printf("Migrated livery control plane into %s\n", *toDir)
-	fmt.Printf("  Skillshare catalog repo : %s\n", skillshare.CatalogDir(*toDir))
-	fmt.Printf("  Env local overrides     : %s\n", filepath.Join(*toDir, "env-overrides"))
-	return 0
-}
-
-func cmdAudit(args []string) int {
-	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
-	targetID := fs.String("target", "", "single target id")
-	threshold := fs.String("threshold", "", "severity threshold (critical|high|medium|low)")
-	profile := fs.String("profile", "", "audit profile (default|strict|permissive)")
-	asJSON := fs.Bool("json", false, "output JSON")
-	repoFlag := fs.String("repo", "", "path to livery repo")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	root, err := mustRepoRoot(*repoFlag)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	repo, err := model.LoadRepo(root)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	rep := skillshare.RunAudit(repo, *targetID, *threshold, *profile, "")
-	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(rep)
-	} else {
-		fmt.Printf("== skillshare audit (%s)\n", rep.Scope)
-		if rep.Error != "" {
-			fmt.Fprintln(os.Stderr, "  ERROR:", rep.Error)
-		} else {
-			for _, r := range rep.Results {
-				name := fmt.Sprint(r["skillName"])
-				fsList, _ := r["findings"].([]any)
-				if len(fsList) == 0 {
-					fmt.Printf("  [OK ] %s\n", name)
-				} else {
-					fmt.Printf("  [!! ] %s (%d finding(s))\n", name, len(fsList))
-				}
-			}
-			fmt.Printf("  summary: %v\n", rep.Summary)
-		}
-	}
-	if rep.OK {
-		return 0
-	}
-	if rep.RC > 0 {
-		return rep.RC
-	}
-	return 1
-}
-
 func cmdDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	localOnly := fs.Bool("local", false, "fast local status summary (version, secrets backend, profiles, skillshare, Herdr mod)")
+	fix := fs.Bool("fix", false, "run guided setup & health checklist and interactively fix pending items")
+	asJSON := fs.Bool("json", false, "output JSON (with --local or --fix)")
 	targetID := fs.String("target", "", "single target id")
 	repoFlag := fs.String("repo", "", "path to livery repo")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if *localOnly {
+		return runDoctorLocal(*asJSON)
+	}
+	if *fix {
+		return runDoctorFix(*repoFlag, *asJSON, !*asJSON)
+	}
+
 	root, err := mustRepoRoot(*repoFlag)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "liv:", err)
@@ -1100,148 +1019,59 @@ func cmdDoctor(args []string) int {
 	return 0
 }
 
-func cmdMatrix(args []string) int {
-	fs := flag.NewFlagSet("matrix", flag.ContinueOnError)
-	repoFlag := fs.String("repo", "", "path to livery repo")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	root, err := mustRepoRoot(*repoFlag)
+func runDoctorLocal(asJSON bool) int {
+	profiles, store, err := loadProfilesAndStore()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "liv:", err)
 		return 1
 	}
-	repo, err := model.LoadRepo(root)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	out, err := render.BuildMatrix(repo)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	fmt.Printf("wrote %s\n", out)
-	return 0
-}
+	rows := launcher.ListProfileRows(profiles, store, "")
+	ssBin, ssVer := skillshare.LocalVersion("")
+	hs := herdr.Status("")
+	repoRoot, ctxName, _ := model.ResolveContextRepo(cliContextOverride, "")
 
-func cmdFleetSecrets(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: liv secrets <status|sync|import-t3> [--target <id>]")
-		return 2
+	if asJSON {
+		writeCLIJSON(map[string]any{
+			"version":         version.Version,
+			"secrets_backend": store.Backend,
+			"profiles_loaded": len(rows),
+			"skillshare_bin":  ssBin,
+			"skillshare_ver":  ssVer,
+			"herdr":           hs,
+			"context":         ctxName,
+			"repo_root":       repoRoot,
+		})
+		return 0
 	}
-	sub := args[0]
-	rest := args[1:]
-	if sub == "import-t3" {
-		store, err := secrets.NewStore()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
+
+	fmt.Printf("livery (liv) %s\n", version.Version)
+	fmt.Printf("  secrets backend : %s\n", store.Backend)
+	fmt.Printf("  profiles loaded : %d\n", len(rows))
+	if ssBin != "" {
+		fmt.Printf("  skillshare      : %s (%s)\n", ssVer, ssBin)
+	} else {
+		fmt.Printf("  skillshare      : not installed\n")
+	}
+	if hs.HerdrPresent {
+		shortExp := hs.ExpectedSHA256
+		if len(shortExp) > 12 {
+			shortExp = shortExp[:12]
 		}
-		return cmdImportT3(store, rest)
-	}
-	fs := flag.NewFlagSet("secrets "+sub, flag.ContinueOnError)
-	targetID := fs.String("target", "", "single target id")
-	repoFlag := fs.String("repo", "", "path to livery repo")
-	if err := fs.Parse(rest); err != nil {
-		return 2
-	}
-	root, err := mustRepoRoot(*repoFlag)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	repo, err := model.LoadRepo(root)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
-	}
-	targets, err := selectTargets(repo, *targetID)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 2
-	}
-	switch sub {
-	case "status":
-		rows := fleet.CheckSecretsStatus(repo, targets)
-		rc := 0
-		for _, r := range rows {
-			fmt.Printf("== %s (%s)\n", r.Target, r.Backend)
-			if r.Error != "" {
-				fmt.Printf("  [ERR] %s\n", r.Error)
-				rc = 1
-				continue
-			}
-			if len(r.Refs) == 0 {
-				fmt.Println("  (no launcher secrets required)")
-				continue
-			}
-			for _, ref := range r.Refs {
-				tag := "OK "
-				if !ref.OK {
-					tag = "ERR"
-					rc = 1
-				}
-				fmt.Printf("  [%s] %-34s %-16s %s\n", tag, ref.Ref, ref.Profile, ref.Label)
-			}
+		state := "outdated"
+		if hs.Installed && hs.UpToDate {
+			state = "up-to-date"
+		} else if !hs.Installed {
+			state = "not-installed"
 		}
-		return rc
-	case "sync":
-		store, err := secrets.NewStore()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		rc := 0
-		for _, t := range targets {
-			refs := fleet.TargetSecretRefs(repo, t)
-			toPush := map[string]string{}
-			for _, item := range refs {
-				scheme, name, err := secrets.ParseRef(item.Ref)
-				if err != nil || scheme != "store" {
-					continue
-				}
-				if _, already := toPush[name]; already {
-					continue
-				}
-				val, err := store.Resolve(item.Ref, nil)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "%s: local secret %s missing (run `liv secret set %s`)\n", t.ID, item.Ref, name)
-					rc = 1
-					continue
-				}
-				toPush[name] = val
-			}
-			if len(toPush) == 0 {
-				continue
-			}
-			resp, err := remote.RunAgent(t, remote.AgentRequest{
-				Op:      "secrets_put",
-				Secrets: toPush,
-			}, 60*time.Second)
-			if err != nil || !resp.OK {
-				msg := ""
-				if err != nil {
-					msg = err.Error()
-				} else {
-					msg = resp.Error
-				}
-				fmt.Fprintf(os.Stderr, "%s: secrets sync failed: %s\n", t.ID, msg)
-				rc = 1
-				continue
-			}
-			names := make([]string, 0, len(toPush))
-			for k := range toPush {
-				names = append(names, "store:"+k)
-			}
-			sort.Strings(names)
-			fmt.Printf("== %s: synced %d secret(s) (%s)\n", t.ID, len(names), strings.Join(names, ", "))
-		}
-		return rc
-	default:
-		fmt.Fprintf(os.Stderr, "liv secrets: unknown subcommand %q\n", sub)
-		return 2
+		fmt.Printf("  herdr mod       : %s (sha256:%s, key_bound=%v)\n", state, shortExp, hs.KeyBound)
 	}
+	if repoRoot != "" {
+		if ctxName != "" {
+			fmt.Printf("  context         : %s\n", ctxName)
+		}
+		fmt.Printf("  repo root       : %s\n", repoRoot)
+	}
+	return 0
 }
 
 // --- Meta-UI ------------------------------------------------------------------------------------
@@ -1347,12 +1177,15 @@ func openBrowser(u string) {
 	}
 }
 
-// --- Environment Discovery & Management ---------------------------------------------------------
+// --- Environment Discovery & Management (`liv env`) ---------------------------------------------
 
 func cmdEnv(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: liv env <discover|probe|add|remove|bootstrap>")
-		return 2
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprintln(os.Stderr, "usage: liv env <discover|probe|add|rm|bootstrap>")
+		if len(args) == 0 {
+			return 2
+		}
+		return 0
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -1370,9 +1203,7 @@ func cmdEnv(args []string) int {
 		}
 		hosts := fleet.DiscoverEnvironments(repo)
 		if *asJSON {
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(hosts)
+			writeCLIJSON(hosts)
 			return 0
 		}
 		fmt.Printf("%-26s %-10s %-18s %s\n", "SSH", "STATE", "SOURCES", "STATUS")
@@ -1407,9 +1238,7 @@ func cmdEnv(args []string) int {
 		}
 		spec, pr := fleet.SuggestTargetFromProbe(repo, sshTarget, "")
 		if *asJSON {
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(map[string]any{"probe": pr, "suggested": spec})
+			writeCLIJSON(map[string]any{"probe": pr, "suggested": spec})
 			return 0
 		}
 		if !pr.OK {
@@ -1482,11 +1311,11 @@ func cmdEnv(args []string) int {
 		fmt.Printf("Next: liv env bootstrap %s --skillshare && liv plan --target %s && liv sync --target %s\n", spec.ID, spec.ID, spec.ID)
 		return 0
 
-	case "remove", "rm":
-		fs := flag.NewFlagSet("env remove", flag.ContinueOnError)
+	case "rm", "remove":
+		fs := flag.NewFlagSet("env rm", flag.ContinueOnError)
 		repoFlag := fs.String("repo", "", "path to livery repo")
 		if err := fs.Parse(rest); err != nil || fs.NArg() != 1 {
-			fmt.Fprintln(os.Stderr, "usage: liv env remove <target-id>")
+			fmt.Fprintln(os.Stderr, "usage: liv env rm <target-id>")
 			return 2
 		}
 		root, err := mustRepoRoot(*repoFlag)
@@ -1495,7 +1324,7 @@ func cmdEnv(args []string) int {
 			return 1
 		}
 		if err := model.RemoveTargetFromInventory(root, fs.Arg(0)); err != nil {
-			fmt.Fprintln(os.Stderr, "liv env remove:", err)
+			fmt.Fprintln(os.Stderr, "liv env rm:", err)
 			return 1
 		}
 		fmt.Printf("Removed %s from inventory.toml\n", fs.Arg(0))
@@ -1570,266 +1399,37 @@ func cmdEnv(args []string) int {
 		return rc
 
 	default:
-		fmt.Fprintf(os.Stderr, "liv env: unknown subcommand %q\n", sub)
+		fmt.Fprintf(os.Stderr, "liv env: unknown subcommand %q (expected discover, probe, add, rm, bootstrap)\n", sub)
 		return 2
 	}
 }
 
-// --- Herdr Launcher Mod Management --------------------------------------------------------------
+// --- Running Agents Lifecycle (`liv agent`) -----------------------------------------------------
 
-func cmdHerdr(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: liv herdr <status|install-mod|check-mod|checksum|export-mod|uninstall-mod>")
-		return 2
-	}
-	sub := args[0]
-	rest := args[1:]
-	switch sub {
-	case "checksum":
-		return cmdHerdrChecksum(rest)
-	case "export-mod":
-		return cmdHerdrExportMod(rest)
-	case "status":
-		fs := flag.NewFlagSet("herdr status", flag.ContinueOnError)
-		herdrDir := fs.String("herdr-dir", "", "Herdr config dir (default ~/.config/herdr-app)")
-		asJSON := fs.Bool("json", false, "output JSON")
-		if err := fs.Parse(rest); err != nil {
-			return 2
-		}
-		st := herdr.Status(*herdrDir)
-		if *asJSON {
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(st)
-			return 0
-		}
-		fmt.Printf("Herdr config     : %s (present=%v)\n", st.HerdrDir, st.HerdrPresent)
-		fmt.Printf("Mod dir          : %s (installed=%v)\n", st.ModDir, st.Installed)
-		fmt.Printf("Bundled SHA-256  : %s\n", st.ExpectedSHA256)
-		if st.InstalledSHA256 != "" {
-			fmt.Printf("Installed SHA-256: %s (up_to_date=%v)\n", st.InstalledSHA256, st.UpToDate)
-		}
-		if len(st.DriftedFiles) > 0 {
-			fmt.Printf("Drifted files    : %s\n", strings.Join(st.DriftedFiles, ", "))
-		}
-		if st.SymlinkTarget != "" {
-			fmt.Printf("Symlink          : -> %s\n", st.SymlinkTarget)
-		}
-		fmt.Printf("Compat alias     : agent-launcher -> livery-launcher (%v)\n", st.CompatAlias)
-		fmt.Printf("Harnesses mod    : %s (installed=%v, docked=%v)\n", herdr.HarnessesModName, st.HarnessesModInstalled, st.DockedLayouts)
-		fmt.Printf("Keybinding       : cmd-shift-n = %q (bound=%v)\n", st.KeyValue, st.KeyBound)
-		return 0
-
-	case "install-mod":
-		fs := flag.NewFlagSet("herdr install-mod", flag.ContinueOnError)
-		herdrDir := fs.String("herdr-dir", "", "Herdr config dir")
-		symlink := fs.Bool("symlink", false, "symlink to livery repo source for development")
-		noCompat := fs.Bool("no-compat-alias", false, "do not maintain agent-launcher compatibility symlink")
-		noKeys := fs.Bool("no-keys", false, "do not update keys.json")
-		noDock := fs.Bool("no-dock", false, "do not dock livery-harnesses bar into custom Herdr layouts")
-		repoFlag := fs.String("repo", "", "path to livery repo (for --symlink)")
-		if err := fs.Parse(rest); err != nil {
-			return 2
-		}
-		repoRoot := *repoFlag
-		if *symlink && repoRoot == "" {
-			repoRoot = optionalRepoRoot()
-		}
-		st, err := herdr.InstallMod(herdr.InstallOptions{
-			HerdrDir:      *herdrDir,
-			RepoRoot:      repoRoot,
-			Symlink:       *symlink,
-			CompatAlias:   !*noCompat,
-			UpdateKeys:    !*noKeys,
-			DockHarnesses: !*noDock,
-		})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "liv herdr install-mod:", err)
-			return 1
-		}
-		fmt.Printf("Installed %s & %s into %s (sha256:%s)\n", herdr.ModName, herdr.HarnessesModName, filepath.Dir(st.ModDir), st.ExpectedSHA256[:12])
-		if st.CompatAlias {
-			fmt.Println("  maintained compat symlink: agent-launcher -> livery-launcher")
-		}
-		if st.KeyBound {
-			fmt.Printf("  bound cmd-shift-n -> mod.open:%s, cmd-shift-u -> mod.open:%s in keys.json\n", herdr.ModName, herdr.HarnessesModName)
-		}
-		if len(st.DockedLayouts) > 0 {
-			fmt.Printf("  docked %s sidebar bar into layout(s): %s\n", herdr.HarnessesModName, strings.Join(st.DockedLayouts, ", "))
-		}
-		if st.HerdrAppBin != "" {
-			for _, md := range []string{st.ModDir, filepath.Join(filepath.Dir(st.ModDir), herdr.HarnessesModName)} {
-				if out, err := herdr.CheckMod(md); err == nil {
-					fmt.Printf("  %s\n", out)
-				} else {
-					fmt.Fprintf(os.Stderr, "  herdr-app check warning: %s\n", out)
-				}
-			}
-		}
-		return 0
-
-	case "check-mod":
-		fs := flag.NewFlagSet("herdr check-mod", flag.ContinueOnError)
-		modDir := fs.String("mod-dir", "", "mod directory to check")
-		if err := fs.Parse(rest); err != nil {
-			return 2
-		}
-		out, err := herdr.CheckMod(*modDir)
-		if out != "" {
-			fmt.Println(out)
-		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "liv herdr check-mod:", err)
-			return 1
-		}
-		return 0
-
-	case "uninstall-mod":
-		fs := flag.NewFlagSet("herdr uninstall-mod", flag.ContinueOnError)
-		herdrDir := fs.String("herdr-dir", "", "Herdr config dir")
-		if err := fs.Parse(rest); err != nil {
-			return 2
-		}
-		if err := herdr.UninstallMod(*herdrDir); err != nil {
-			fmt.Fprintln(os.Stderr, "liv herdr uninstall-mod:", err)
-			return 1
-		}
-		fmt.Println("Uninstalled livery-launcher mod from Herdr.")
-		return 0
-
-	default:
-		fmt.Fprintf(os.Stderr, "liv herdr: unknown subcommand %q\n", sub)
-		return 2
-	}
-}
-
-func cmdInstall(args []string) int {
-	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	targetID := fs.String("target", "", "install on a specific target id from inventory.toml")
-	allTargets := fs.Bool("all", false, "install across all targets in inventory.toml")
-	force := fs.Bool("force", false, "reinstall even if binary is already present")
-	repoFlag := fs.String("repo", "", "path to livery repo")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	positional := fs.Args()
-	if len(positional) == 0 && !*allTargets && *targetID == "" {
-		fmt.Fprintln(os.Stderr, "usage: liv install [--target <id>|--all] [--force] <agy|claude|codex|opencode|openclaw|all...>")
-		return 2
-	}
-
-	expandNames := func(raw []string) ([]string, error) {
-		var out []string
-		for _, r := range raw {
-			if r == "all" {
-				out = append(out, "claude", "codex", "agy", "opencode")
-				continue
-			}
-			h := launcher.NormalizeHarnessName(r)
-			if !launcher.CanInstallHarness(h) {
-				return nil, fmt.Errorf("unsupported harness %q (supported: agy, claude, codex, opencode, openclaw, all)", r)
-			}
-			out = append(out, h)
-		}
-		return out, nil
-	}
-
-	// Local-only mode when neither --target nor --all is given
-	if !*allTargets && *targetID == "" {
-		harnesses, err := expandNames(positional)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "liv install:", err)
-			return 2
-		}
-		rc := 0
-		seen := map[string]bool{}
-		for _, h := range harnesses {
-			if seen[h] {
-				continue
-			}
-			seen[h] = true
-			res, ierr := launcher.InstallHarnessLocal(h, launcher.BinDir(), os.Stderr, *force)
-			if ierr != nil {
-				fmt.Fprintf(os.Stderr, "liv install %s: %v\n", h, ierr)
-				rc = 1
-				continue
-			}
-			fmt.Printf("%-10s [%-9s] %s (%s)\n", res.Harness, res.Status, res.Bin, res.Version)
-		}
-		return rc
-	}
-
-	root, err := mustRepoRoot(*repoFlag)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv install:", err)
-		return 1
-	}
-	repo, err := model.LoadRepo(root)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv install:", err)
-		return 1
-	}
-	var targets []*model.Target
-	if *allTargets {
-		targets = repo.Targets
-	} else {
-		targets, err = selectTargets(repo, *targetID)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "liv install:", err)
-			return 2
-		}
-	}
-	var explicit []string
-	if len(positional) > 0 {
-		explicit, err = expandNames(positional)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "liv install:", err)
-			return 2
-		}
-	}
-	rc := 0
-	for _, t := range targets {
-		list := explicit
-		if len(list) == 0 {
-			list = fleet.TargetHarnesses(repo, t)
-		}
-		fmt.Printf("== %s (%s)\n", t.ID, t.SSH)
-		hrs, herr := remote.EnsureHarnesses(t, list, *force)
-		for _, hr := range hrs {
-			if hr.OK {
-				fmt.Printf("  %-10s [%-9s] %s (%s)\n", hr.Harness, hr.Status, hr.Bin, hr.Version)
-			}
-		}
-		if herr != nil {
-			fmt.Fprintf(os.Stderr, "  ERROR: %v\n", herr)
-			rc = 1
-		}
-	}
-	return rc
-}
-
-func cmdHarnesses(args []string) int {
-	sub := "status"
+func cmdAgent(args []string) int {
+	sub := "ls"
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		switch args[0] {
-		case "status", "ls", "list", "check":
-			sub = "status"
-			rest = args[1:]
-		case "update", "upgrade":
-			sub = "update"
-			rest = args[1:]
-		case "agents", "running", "stale":
-			sub = "agents"
-			rest = args[1:]
-		case "restart":
-			sub = "restart"
-			rest = args[1:]
-		}
+		sub = args[0]
+		rest = args[1:]
+	} else if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		sub = "help"
 	}
 
-	if sub == "agents" {
-		fs := flag.NewFlagSet("harnesses agents", flag.ContinueOnError)
+	switch sub {
+	case "-h", "--help", "help":
+		fmt.Print(`usage: liv agent [ls|restart]
+
+Commands:
+  liv agent [ls] [--all] [--json]
+      list running Herdr agents (shows stale binary status by default; --all shows all)
+  liv agent restart [--force] [--detach] [--cancel] [--poll 3s] [--timeout 30m] [--json] <address...|all-stale|all>
+      restart running Herdr agents on updated harness binaries with exact session resume
+`)
+		return 0
+
+	case "ls", "list":
+		fs := flag.NewFlagSet("agent ls", flag.ContinueOnError)
 		showAll := fs.Bool("all", false, "show up-to-date running agents too")
 		jsonOut := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
@@ -1868,13 +1468,12 @@ func cmdHarnesses(args []string) int {
 		}
 		fmt.Printf("\nRunning agents: %d total, %d on old harness binaries.\n", len(agents), stale)
 		if stale > 0 {
-			fmt.Println("Run `liv harnesses restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
+			fmt.Println("Run `liv agent restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
 		}
 		return 0
-	}
 
-	if sub == "restart" {
-		fs := flag.NewFlagSet("harnesses restart", flag.ContinueOnError)
+	case "restart":
+		fs := flag.NewFlagSet("agent restart", flag.ContinueOnError)
 		force := fs.Bool("force", false, "interrupt and restart immediately even if agent is working")
 		detach := fs.Bool("detach", false, "schedule background idle-poller and return immediately")
 		worker := fs.Bool("worker", false, "internal detached worker mode")
@@ -1903,11 +1502,11 @@ func cmdHarnesses(args []string) int {
 			return 0
 		}
 		if len(targets) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: liv harnesses restart [--force] [--detach] [--cancel] <address...|all-stale>")
+			fmt.Fprintln(os.Stderr, "usage: liv agent restart [--force] [--detach] [--cancel] <address...|all-stale>")
 			return 2
 		}
 
-		// Expand "all-stale" / "all" to current stale running agents
+		// Expand "all-stale" / "all" to current running agents
 		var addrs []string
 		seen := map[string]bool{}
 		for _, a := range targets {
@@ -1949,7 +1548,7 @@ func cmdHarnesses(args []string) int {
 				}
 				sr, err := fleet.SpawnDetachedRestart(addr, opts)
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "liv harnesses restart %s: %v\n", addr, err)
+					fmt.Fprintf(os.Stderr, "liv agent restart %s: %v\n", addr, err)
 					rc = 1
 					continue
 				}
@@ -1993,283 +1592,50 @@ func cmdHarnesses(args []string) int {
 			fmt.Println(string(b))
 		}
 		return rc
-	}
 
-	fs := flag.NewFlagSet("harnesses "+sub, flag.ContinueOnError)
-	targetID := fs.String("target", "", "filter to a single target id")
-	jsonOut := fs.Bool("json", false, "output JSON")
-	force := fs.Bool("force", false, "reinstall even when already at latest version (update only)")
-	repoFlag := fs.String("repo", "", "path to livery repo")
-	if err := fs.Parse(rest); err != nil {
+	default:
+		fmt.Fprintf(os.Stderr, "liv agent: unknown subcommand %q (expected ls, restart)\n", sub)
 		return 2
 	}
-
-	root, err := mustRepoRoot(*repoFlag)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv harnesses:", err)
-		return 1
-	}
-	repo, err := model.LoadRepo(root)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv harnesses:", err)
-		return 1
-	}
-	targets, err := selectTargets(repo, *targetID)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv harnesses:", err)
-		return 2
-	}
-
-	var explicit []string
-	for _, raw := range fs.Args() {
-		if raw == "all" {
-			explicit = append(explicit, "claude", "codex", "agy", "opencode")
-			continue
-		}
-		h := launcher.NormalizeHarnessName(raw)
-		if !launcher.CanInstallHarness(h) {
-			fmt.Fprintf(os.Stderr, "liv harnesses: unsupported harness %q\n", raw)
-			return 2
-		}
-		explicit = append(explicit, h)
-	}
-
-	if sub == "status" {
-		rep := fleet.CheckFleetHarnesses(repo, targets, explicit)
-		if *jsonOut {
-			b, _ := json.MarshalIndent(rep, "", "  ")
-			fmt.Println(string(b))
-			return 0
-		}
-		if len(rep.Latest) > 0 {
-			var parts []string
-			for _, k := range []string{"claude", "codex", "agy", "opencode"} {
-				if v := rep.Latest[k]; v != "" {
-					parts = append(parts, fmt.Sprintf("%s=%s", k, v))
-				}
-			}
-			fmt.Printf("Upstream latest: %s\n\n", strings.Join(parts, "  "))
-		}
-		for _, tr := range rep.Targets {
-			if !tr.Reachable {
-				fmt.Printf("== %s (%s) — UNREACHABLE (%s)\n", tr.Target, tr.SSH, tr.Error)
-				continue
-			}
-			fmt.Printf("== %s (%s)\n", tr.Target, tr.SSH)
-			for _, hs := range tr.Harnesses {
-				switch hs.Status {
-				case "up_to_date":
-					fmt.Printf("  ✓ %-10s %-12s (latest %s)\n", hs.Harness, hs.Installed, hs.Latest)
-				case "outdated":
-					fmt.Printf("  ↑ %-10s %-12s -> %s available\n", hs.Harness, hs.Installed, hs.Latest)
-				case "missing":
-					fmt.Printf("  ✗ %-10s missing      (latest %s)\n", hs.Harness, hs.Latest)
-				default:
-					fmt.Printf("  • %-10s %s\n", hs.Harness, hs.Installed)
-				}
-			}
-		}
-		fmt.Printf("\nSummary: %d reachable, %d outdated, %d missing", rep.ReachableTargets, rep.TotalOutdated, rep.TotalMissing)
-		if rep.UnreachableTargets > 0 {
-			fmt.Printf(", %d unreachable", rep.UnreachableTargets)
-		}
-		if rep.StaleAgentsCount > 0 {
-			fmt.Printf(", %d stale running agent(s)", rep.StaleAgentsCount)
-		}
-		fmt.Println()
-		if rep.StaleAgentsCount > 0 {
-			fmt.Println("\nRunning agents on older harness binaries:")
-			for _, a := range rep.RunningAgents {
-				if !a.Stale && a.Scheduled == nil {
-					continue
-				}
-				schedNote := ""
-				if a.Scheduled != nil {
-					schedNote = fmt.Sprintf("  [%s]", a.Scheduled.Status)
-				}
-				fmt.Printf("  ↻ %-22s %-8s %-8s %-26s %s%s\n", a.Address, a.Harness, a.State, a.Where, a.Reason, schedNote)
-			}
-			fmt.Println("Run `liv harnesses restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
-		}
-		if rep.ActionNeeded > 0 {
-			fmt.Println("Run `liv update harnesses` (or `liv harnesses update`) to update all servers.")
-		}
-		return 0
-	}
-
-	// sub == "update"
-	res := fleet.UpdateFleetHarnesses(repo, targets, explicit, *force)
-	if *jsonOut {
-		b, _ := json.MarshalIndent(res, "", "  ")
-		fmt.Println(string(b))
-		if res.FailedCount > 0 {
-			return 1
-		}
-		return 0
-	}
-	if len(res.Actions) == 0 {
-		fmt.Printf("All harnesses across %d reachable target(s) are already up to date.\n", res.After.ReachableTargets)
-		return 0
-	}
-	for _, a := range res.Actions {
-		if a.Action == "failed" {
-			fmt.Fprintf(os.Stderr, "  ✗ %-22s %-10s FAILED: %s\n", a.Target, a.Harness, a.Error)
-		} else if a.From != "" {
-			fmt.Printf("  ✓ %-22s %-10s %s -> %s (%s)\n", a.Target, a.Harness, a.From, a.To, a.Binary)
-		} else {
-			fmt.Printf("  + %-22s %-10s installed %s (%s)\n", a.Target, a.Harness, a.To, a.Binary)
-		}
-	}
-	fmt.Printf("\nUpdated %d harness(es) (%d failed).\n", res.UpdatedCount, res.FailedCount)
-	if res.FailedCount > 0 {
-		return 1
-	}
-	return 0
 }
 
-func cmdSkillshare(args []string) int {
-	sub := "status"
-	rest := args
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		switch args[0] {
-		case "status", "ls", "list", "check":
-			sub = "status"
-			rest = args[1:]
-		case "update", "upgrade":
-			sub = "update"
-			rest = args[1:]
-		default:
-			fmt.Fprintf(os.Stderr, "usage: liv skillshare [status|update] [--target <id>] [--force] [--no-mod] [--json]\n")
-			return 2
-		}
-	}
+// --- Fleet Binary Updates (`liv update`) --------------------------------------------------------
 
-	fs := flag.NewFlagSet("skillshare "+sub, flag.ContinueOnError)
-	targetID := fs.String("target", "", "filter to a single target id")
-	jsonOut := fs.Bool("json", false, "output JSON")
-	force := fs.Bool("force", false, "reinstall even when already at latest version (update only)")
-	noMod := fs.Bool("no-mod", false, "skip updating local Herdr skillshare mod (update only)")
-	repoFlag := fs.String("repo", "", "path to livery repo")
-	if err := fs.Parse(rest); err != nil {
-		return 2
-	}
+func printUpdateUsage() {
+	fmt.Print(`usage: liv update [all|harnesses|skillshare] [options] [harness...]
 
-	root, err := mustRepoRoot(*repoFlag)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv skillshare:", err)
-		return 1
-	}
-	repo, err := model.LoadRepo(root)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv skillshare:", err)
-		return 1
-	}
-	targets, err := selectTargets(repo, *targetID)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv skillshare:", err)
-		return 2
-	}
-
-	if sub == "status" {
-		rep := fleet.CheckFleetSkillshare(repo, targets)
-		if *jsonOut {
-			b, _ := json.MarshalIndent(rep, "", "  ")
-			fmt.Println(string(b))
-			return 0
-		}
-		if rep.Latest != "" {
-			fmt.Printf("Upstream latest: skillshare=%s\n\n", rep.Latest)
-		}
-		for _, ts := range rep.Targets {
-			switch ts.Status {
-			case "unreachable":
-				fmt.Printf("  ? %-24s UNREACHABLE (%s)\n", ts.Target, ts.Error)
-			case "up_to_date":
-				fmt.Printf("  ✓ %-24s %-10s (latest %s)  %s\n", ts.Target, ts.Installed, ts.Latest, ts.Binary)
-			case "outdated":
-				fmt.Printf("  ↑ %-24s %-10s -> %s available  %s\n", ts.Target, ts.Installed, ts.Latest, ts.Binary)
-			case "missing":
-				fmt.Printf("  ✗ %-24s missing    (latest %s)\n", ts.Target, ts.Latest)
-			default:
-				fmt.Printf("  • %-24s %-10s %s\n", ts.Target, ts.Installed, ts.Binary)
-			}
-		}
-		if rep.HerdrMod != nil && rep.HerdrMod.Installed {
-			if rep.HerdrMod.Status == "outdated" {
-				fmt.Printf("  ↑ %-24s %-10s -> %s available  %s\n", "herdr-mod:skillshare", rep.HerdrMod.Version, rep.HerdrMod.Latest, rep.HerdrMod.Dir)
-			} else {
-				fmt.Printf("  ✓ %-24s %-10s (latest %s)  %s\n", "herdr-mod:skillshare", rep.HerdrMod.Version, rep.HerdrMod.Latest, rep.HerdrMod.Dir)
-			}
-		}
-		fmt.Printf("\nSummary: %d reachable, %d outdated, %d missing", rep.ReachableTargets, rep.TotalOutdated, rep.TotalMissing)
-		if rep.UnreachableTargets > 0 {
-			fmt.Printf(", %d unreachable", rep.UnreachableTargets)
-		}
-		fmt.Println()
-		if rep.ActionNeeded > 0 {
-			fmt.Println("Run `liv update skillshare` (or `liv skillshare update`) to update all reachable servers.")
-		}
-		return 0
-	}
-
-	// sub == "update"
-	res := fleet.UpdateFleetSkillshare(repo, targets, fleet.SkillshareUpdateOptions{
-		Force: *force,
-		NoMod: *noMod,
-	})
-	if *jsonOut {
-		b, _ := json.MarshalIndent(res, "", "  ")
-		fmt.Println(string(b))
-		if res.FailedCount > 0 {
-			return 1
-		}
-		return 0
-	}
-	if len(res.Actions) == 0 {
-		fmt.Printf("All skillshare instances across %d reachable target(s) are already up to date (v%s).\n", res.After.ReachableTargets, res.Latest)
-		return 0
-	}
-	for _, a := range res.Actions {
-		if a.Action == "failed" {
-			fmt.Fprintf(os.Stderr, "  ✗ %-24s FAILED: %s\n", a.Target, a.Error)
-		} else if a.From != "" {
-			fmt.Printf("  ✓ %-24s %s -> %s (%s)\n", a.Target, a.From, a.To, a.Binary)
-		} else {
-			fmt.Printf("  + %-24s installed %s (%s)\n", a.Target, a.To, a.Binary)
-		}
-	}
-	fmt.Printf("\nUpdated %d skillshare instance(s) (%d failed).\n", res.UpdatedCount, res.FailedCount)
-	if res.FailedCount > 0 {
-		return 1
-	}
-	return 0
+Check or update harness CLIs and skillshare across reachable servers:
+  liv update [--check] [--target <id>] [--force] [--no-mod] [--json]
+  liv update harnesses [--check] [--local] [--target <id>] [--force] [--json] [claude|codex|agy|opencode|all...]
+  liv update skillshare [--check] [--target <id>] [--force] [--no-mod] [--json]
+`)
 }
 
 func cmdUpdate(args []string) int {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
-		fmt.Println("usage: liv update [skillshare|harnesses|all] [--target <id>] [--force] [--no-mod] [--json]")
+		printUpdateUsage()
 		return 0
 	}
 
-	what := "all"
+	component := ""
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "all":
-			what = "all"
+		case "all", "skillshare":
+			component = args[0]
 			rest = args[1:]
-		case "skillshare":
-			return cmdSkillshare(append([]string{"update"}, args[1:]...))
 		case "harnesses", "harness":
-			return cmdHarnesses(append([]string{"update"}, args[1:]...))
+			component = "harnesses"
+			rest = args[1:]
 		default:
-			fmt.Fprintf(os.Stderr, "liv update: unknown target component %q\nusage: liv update [skillshare|harnesses|all] [--target <id>] [--force] [--no-mod] [--json]\n", args[0])
+			fmt.Fprintf(os.Stderr, "liv update: unknown component %q (expected all, harnesses, skillshare)\n", args[0])
 			return 2
 		}
 	}
 
-	_ = what
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	checkOnly := fs.Bool("check", false, "check status without installing or updating")
+	localOnly := fs.Bool("local", false, "install/update harness CLIs locally only (no inventory required)")
 	targetID := fs.String("target", "", "filter to a single target id")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	force := fs.Bool("force", false, "reinstall even when already at latest version")
@@ -2278,9 +1644,76 @@ func cmdUpdate(args []string) int {
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "liv update: unexpected arguments %v\nusage: liv update [skillshare|harnesses|all] [--target <id>] [--force] [--no-mod] [--json]\n", fs.Args())
+
+	pos := fs.Args()
+	if component == "" && len(pos) > 0 {
+		switch pos[0] {
+		case "all", "skillshare":
+			component = pos[0]
+			pos = pos[1:]
+		case "harnesses", "harness":
+			component = "harnesses"
+			pos = pos[1:]
+		default:
+			fmt.Fprintf(os.Stderr, "liv update: unknown component %q (expected all, harnesses, skillshare)\n", pos[0])
+			return 2
+		}
+	}
+	if component == "" {
+		component = "all"
+	}
+
+	if component != "harnesses" && len(pos) > 0 {
+		fmt.Fprintf(os.Stderr, "liv update %s: unexpected arguments %v\n", component, pos)
 		return 2
+	}
+
+	var explicitHarnesses []string
+	for _, raw := range pos {
+		if raw == "all" {
+			explicitHarnesses = append(explicitHarnesses, "claude", "codex", "agy", "opencode")
+			continue
+		}
+		h := launcher.NormalizeHarnessName(raw)
+		if !launcher.CanInstallHarness(h) {
+			fmt.Fprintf(os.Stderr, "liv update harnesses: unsupported harness %q (supported: agy, claude, codex, opencode, openclaw, all)\n", raw)
+			return 2
+		}
+		explicitHarnesses = append(explicitHarnesses, h)
+	}
+
+	// Local-only harness install/update mode (`liv update harnesses --local [claude codex...]`)
+	if *localOnly {
+		if component != "harnesses" {
+			fmt.Fprintln(os.Stderr, "liv update: --local is supported for `liv update harnesses --local [harness...]`")
+			return 2
+		}
+		if len(explicitHarnesses) == 0 {
+			for _, h := range []string{"claude", "codex", "agy", "opencode"} {
+				if _, err := launcher.ResolveBinary(h, nil); err == nil {
+					explicitHarnesses = append(explicitHarnesses, h)
+				}
+			}
+			if len(explicitHarnesses) == 0 {
+				explicitHarnesses = []string{"claude", "codex", "agy", "opencode"}
+			}
+		}
+		rc := 0
+		seen := map[string]bool{}
+		for _, h := range explicitHarnesses {
+			if seen[h] {
+				continue
+			}
+			seen[h] = true
+			res, ierr := launcher.InstallHarnessLocal(h, launcher.BinDir(), os.Stderr, *force)
+			if ierr != nil {
+				fmt.Fprintf(os.Stderr, "liv update harnesses --local %s: %v\n", h, ierr)
+				rc = 1
+				continue
+			}
+			fmt.Printf("%-10s [%-9s] %s (%s)\n", res.Harness, res.Status, res.Bin, res.Version)
+		}
+		return rc
 	}
 
 	root, err := mustRepoRoot(*repoFlag)
@@ -2299,64 +1732,253 @@ func cmdUpdate(args []string) int {
 		return 2
 	}
 
-	hRes := fleet.UpdateFleetHarnesses(repo, targets, nil, *force)
-	sRes := fleet.UpdateFleetSkillshare(repo, targets, fleet.SkillshareUpdateOptions{
-		Force: *force,
-		NoMod: *noMod,
-	})
+	switch component {
+	case "harnesses":
+		if *checkOnly {
+			rep := fleet.CheckFleetHarnesses(repo, targets, explicitHarnesses)
+			if *jsonOut {
+				b, _ := json.MarshalIndent(rep, "", "  ")
+				fmt.Println(string(b))
+				return 0
+			}
+			printHarnessesReport(rep)
+			return 0
+		}
+		res := fleet.UpdateFleetHarnesses(repo, targets, explicitHarnesses, *force)
+		if *jsonOut {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(b))
+			if res.FailedCount > 0 {
+				return 1
+			}
+			return 0
+		}
+		if len(res.Actions) == 0 {
+			fmt.Printf("All harnesses across %d reachable target(s) are already up to date.\n", res.After.ReachableTargets)
+			return 0
+		}
+		for _, a := range res.Actions {
+			printHarnessUpdateAction(a)
+		}
+		fmt.Printf("\nUpdated %d harness(es) (%d failed).\n", res.UpdatedCount, res.FailedCount)
+		if res.FailedCount > 0 {
+			return 1
+		}
+		return 0
 
-	totalUpdated := hRes.UpdatedCount + sRes.UpdatedCount
-	totalFailed := hRes.FailedCount + sRes.FailedCount
+	case "skillshare":
+		if *checkOnly {
+			rep := fleet.CheckFleetSkillshare(repo, targets)
+			if *jsonOut {
+				b, _ := json.MarshalIndent(rep, "", "  ")
+				fmt.Println(string(b))
+				return 0
+			}
+			printSkillshareReport(rep)
+			return 0
+		}
+		res := fleet.UpdateFleetSkillshare(repo, targets, fleet.SkillshareUpdateOptions{
+			Force: *force,
+			NoMod: *noMod,
+		})
+		if *jsonOut {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(b))
+			if res.FailedCount > 0 {
+				return 1
+			}
+			return 0
+		}
+		if len(res.Actions) == 0 {
+			fmt.Printf("All skillshare instances across %d reachable target(s) are already up to date (v%s).\n", res.After.ReachableTargets, res.Latest)
+			return 0
+		}
+		for _, a := range res.Actions {
+			printSkillshareUpdateAction(a)
+		}
+		fmt.Printf("\nUpdated %d skillshare instance(s) (%d failed).\n", res.UpdatedCount, res.FailedCount)
+		if res.FailedCount > 0 {
+			return 1
+		}
+		return 0
 
-	if *jsonOut {
-		b, _ := json.MarshalIndent(map[string]any{
-			"harnesses":     hRes,
-			"skillshare":    sRes,
-			"updated_count": totalUpdated,
-			"failed_count":  totalFailed,
-		}, "", "  ")
-		fmt.Println(string(b))
+	default: // "all"
+		if *checkOnly {
+			hRep := fleet.CheckFleetHarnesses(repo, targets, nil)
+			sRep := fleet.CheckFleetSkillshare(repo, targets)
+			if *jsonOut {
+				b, _ := json.MarshalIndent(map[string]any{
+					"harnesses":     hRep,
+					"skillshare":    sRep,
+					"action_needed": hRep.ActionNeeded + sRep.ActionNeeded,
+				}, "", "  ")
+				fmt.Println(string(b))
+				return 0
+			}
+			fmt.Println("== Harnesses")
+			printHarnessesReport(hRep)
+			fmt.Println("\n== Skillshare")
+			printSkillshareReport(sRep)
+			return 0
+		}
+
+		hRes := fleet.UpdateFleetHarnesses(repo, targets, nil, *force)
+		sRes := fleet.UpdateFleetSkillshare(repo, targets, fleet.SkillshareUpdateOptions{
+			Force: *force,
+			NoMod: *noMod,
+		})
+		totalUpdated := hRes.UpdatedCount + sRes.UpdatedCount
+		totalFailed := hRes.FailedCount + sRes.FailedCount
+
+		if *jsonOut {
+			b, _ := json.MarshalIndent(map[string]any{
+				"harnesses":     hRes,
+				"skillshare":    sRes,
+				"updated_count": totalUpdated,
+				"failed_count":  totalFailed,
+			}, "", "  ")
+			fmt.Println(string(b))
+			if totalFailed > 0 {
+				return 1
+			}
+			return 0
+		}
+
+		fmt.Println("== Harnesses")
+		if len(hRes.Actions) == 0 {
+			fmt.Printf("  All harnesses across %d reachable target(s) are already up to date.\n", hRes.After.ReachableTargets)
+		} else {
+			for _, a := range hRes.Actions {
+				printHarnessUpdateAction(a)
+			}
+		}
+
+		fmt.Println("\n== Skillshare")
+		if len(sRes.Actions) == 0 {
+			fmt.Printf("  All skillshare instances across %d reachable target(s) are already up to date (v%s).\n", sRes.After.ReachableTargets, sRes.Latest)
+		} else {
+			for _, a := range sRes.Actions {
+				printSkillshareUpdateAction(a)
+			}
+		}
+
+		fmt.Printf("\nSummary: updated %d item(s) (%d failed).\n", totalUpdated, totalFailed)
 		if totalFailed > 0 {
 			return 1
 		}
 		return 0
 	}
+}
 
-	fmt.Println("== Harnesses")
-	if len(hRes.Actions) == 0 {
-		fmt.Printf("  All harnesses across %d reachable target(s) are already up to date.\n", hRes.After.ReachableTargets)
-	} else {
-		for _, a := range hRes.Actions {
-			if a.Action == "failed" {
-				fmt.Fprintf(os.Stderr, "  ✗ %-22s %-10s FAILED: %s\n", a.Target, a.Harness, a.Error)
-			} else if a.From != "" {
-				fmt.Printf("  ✓ %-22s %-10s %s -> %s (%s)\n", a.Target, a.Harness, a.From, a.To, a.Binary)
-			} else {
-				fmt.Printf("  + %-22s %-10s installed %s (%s)\n", a.Target, a.Harness, a.To, a.Binary)
+func printHarnessesReport(rep fleet.FleetHarnessReport) {
+	if len(rep.Latest) > 0 {
+		var parts []string
+		for _, k := range []string{"claude", "codex", "agy", "opencode"} {
+			if v := rep.Latest[k]; v != "" {
+				parts = append(parts, fmt.Sprintf("%s=%s", k, v))
+			}
+		}
+		fmt.Printf("Upstream latest: %s\n\n", strings.Join(parts, "  "))
+	}
+	for _, tr := range rep.Targets {
+		if !tr.Reachable {
+			fmt.Printf("== %s (%s) — UNREACHABLE (%s)\n", tr.Target, tr.SSH, tr.Error)
+			continue
+		}
+		fmt.Printf("== %s (%s)\n", tr.Target, tr.SSH)
+		for _, hs := range tr.Harnesses {
+			switch hs.Status {
+			case "up_to_date":
+				fmt.Printf("  ✓ %-10s %-12s (latest %s)\n", hs.Harness, hs.Installed, hs.Latest)
+			case "outdated":
+				fmt.Printf("  ↑ %-10s %-12s -> %s available\n", hs.Harness, hs.Installed, hs.Latest)
+			case "missing":
+				fmt.Printf("  ✗ %-10s missing      (latest %s)\n", hs.Harness, hs.Latest)
+			default:
+				fmt.Printf("  • %-10s %s\n", hs.Harness, hs.Installed)
 			}
 		}
 	}
-
-	fmt.Println("\n== Skillshare")
-	if len(sRes.Actions) == 0 {
-		fmt.Printf("  All skillshare instances across %d reachable target(s) are already up to date (v%s).\n", sRes.After.ReachableTargets, sRes.Latest)
-	} else {
-		for _, a := range sRes.Actions {
-			if a.Action == "failed" {
-				fmt.Fprintf(os.Stderr, "  ✗ %-24s FAILED: %s\n", a.Target, a.Error)
-			} else if a.From != "" {
-				fmt.Printf("  ✓ %-24s %s -> %s (%s)\n", a.Target, a.From, a.To, a.Binary)
-			} else {
-				fmt.Printf("  + %-24s installed %s (%s)\n", a.Target, a.To, a.Binary)
+	fmt.Printf("\nSummary: %d reachable, %d outdated, %d missing", rep.ReachableTargets, rep.TotalOutdated, rep.TotalMissing)
+	if rep.UnreachableTargets > 0 {
+		fmt.Printf(", %d unreachable", rep.UnreachableTargets)
+	}
+	if rep.StaleAgentsCount > 0 {
+		fmt.Printf(", %d stale running agent(s)", rep.StaleAgentsCount)
+	}
+	fmt.Println()
+	if rep.StaleAgentsCount > 0 {
+		fmt.Println("\nRunning agents on older harness binaries:")
+		for _, a := range rep.RunningAgents {
+			if !a.Stale && a.Scheduled == nil {
+				continue
 			}
+			schedNote := ""
+			if a.Scheduled != nil {
+				schedNote = fmt.Sprintf("  [%s]", a.Scheduled.Status)
+			}
+			fmt.Printf("  ↻ %-22s %-8s %-8s %-26s %s%s\n", a.Address, a.Harness, a.State, a.Where, a.Reason, schedNote)
+		}
+		fmt.Println("Run `liv agent restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
+	}
+	if rep.ActionNeeded > 0 {
+		fmt.Println("Run `liv update harnesses` to update all servers.")
+	}
+}
+
+func printHarnessUpdateAction(a fleet.HarnessUpdateAction) {
+	if a.Action == "failed" {
+		fmt.Fprintf(os.Stderr, "  ✗ %-22s %-10s FAILED: %s\n", a.Target, a.Harness, a.Error)
+	} else if a.From != "" {
+		fmt.Printf("  ✓ %-22s %-10s %s -> %s (%s)\n", a.Target, a.Harness, a.From, a.To, a.Binary)
+	} else {
+		fmt.Printf("  + %-22s %-10s installed %s (%s)\n", a.Target, a.Harness, a.To, a.Binary)
+	}
+}
+
+func printSkillshareReport(rep fleet.FleetSkillshareReport) {
+	if rep.Latest != "" {
+		fmt.Printf("Upstream latest: skillshare=%s\n\n", rep.Latest)
+	}
+	for _, ts := range rep.Targets {
+		switch ts.Status {
+		case "unreachable":
+			fmt.Printf("  ? %-24s UNREACHABLE (%s)\n", ts.Target, ts.Error)
+		case "up_to_date":
+			fmt.Printf("  ✓ %-24s %-10s (latest %s)  %s\n", ts.Target, ts.Installed, ts.Latest, ts.Binary)
+		case "outdated":
+			fmt.Printf("  ↑ %-24s %-10s -> %s available  %s\n", ts.Target, ts.Installed, ts.Latest, ts.Binary)
+		case "missing":
+			fmt.Printf("  ✗ %-24s missing    (latest %s)\n", ts.Target, ts.Latest)
+		default:
+			fmt.Printf("  • %-24s %-10s %s\n", ts.Target, ts.Installed, ts.Binary)
 		}
 	}
-
-	fmt.Printf("\nSummary: updated %d item(s) (%d failed).\n", totalUpdated, totalFailed)
-	if totalFailed > 0 {
-		return 1
+	if rep.HerdrMod != nil && rep.HerdrMod.Installed {
+		if rep.HerdrMod.Status == "outdated" {
+			fmt.Printf("  ↑ %-24s %-10s -> %s available  %s\n", "herdr-mod:skillshare", rep.HerdrMod.Version, rep.HerdrMod.Latest, rep.HerdrMod.Dir)
+		} else {
+			fmt.Printf("  ✓ %-24s %-10s (latest %s)  %s\n", "herdr-mod:skillshare", rep.HerdrMod.Version, rep.HerdrMod.Latest, rep.HerdrMod.Dir)
+		}
 	}
-	return 0
+	fmt.Printf("\nSummary: %d reachable, %d outdated, %d missing", rep.ReachableTargets, rep.TotalOutdated, rep.TotalMissing)
+	if rep.UnreachableTargets > 0 {
+		fmt.Printf(", %d unreachable", rep.UnreachableTargets)
+	}
+	fmt.Println()
+	if rep.ActionNeeded > 0 {
+		fmt.Println("Run `liv update skillshare` to update all reachable servers.")
+	}
+}
+
+func printSkillshareUpdateAction(a fleet.SkillshareUpdateAction) {
+	if a.Action == "failed" {
+		fmt.Fprintf(os.Stderr, "  ✗ %-24s FAILED: %s\n", a.Target, a.Error)
+	} else if a.From != "" {
+		fmt.Printf("  ✓ %-24s %s -> %s (%s)\n", a.Target, a.From, a.To, a.Binary)
+	} else {
+		fmt.Printf("  + %-24s installed %s (%s)\n", a.Target, a.To, a.Binary)
+	}
 }
 
 func splitCSV(s string) []string {

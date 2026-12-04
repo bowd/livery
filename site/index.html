@@ -233,7 +233,7 @@
             </ul>
             <pre class="code-block mono">liv plan --target ops@linux-node
 liv sync --target ops@linux-node
-liv drift
+liv pull --status
 liv pull --target ops@linux-node</pre>
           </div>
           <div class="fshot">
@@ -252,7 +252,7 @@ liv pull --target ops@linux-node</pre>
             </ul>
             <pre class="code-block mono">liv profile new
 liv secret set gateway-api-key
-liv secrets sync --target ops@linux-node
+liv secret sync --target ops@linux-node
 liv claude gateway --permission-mode plan</pre>
           </div>
           <div class="fshot">
@@ -404,7 +404,7 @@ liv ui</pre>
       <div class="container">
         <div class="sec-head">
           <h2>Common commands</h2>
-          <span class="sec-sub">Install <code>liv</code> + <code>skillshare</code>, then run <code>liv onboard --apply</code>.</span>
+          <span class="sec-sub">Install <code>liv</code> + <code>skillshare</code>, then run <code>liv doctor --fix</code>.</span>
         </div>
 
         <div class="cmd-grid">
@@ -415,7 +415,7 @@ liv ui</pre>
               <span>Launch named profile (passes all flags verbatim)</span>
             </div>
             <div class="cmd-row">
-              <code>liv list</code>
+              <code>liv profile list</code>
               <span>List configured profiles &amp; secret status</span>
             </div>
             <div class="cmd-row">
@@ -423,7 +423,7 @@ liv ui</pre>
               <span>Create a gateway, OAuth, or custom-provider profile</span>
             </div>
             <div class="cmd-row">
-              <code>liv group set claude gateway work</code>
+              <code>liv profile group set claude gateway work</code>
               <span>Share session history across selected profiles</span>
             </div>
             <div class="cmd-row">
@@ -431,7 +431,7 @@ liv ui</pre>
               <span>Store API key in macOS Keychain / <code>0600</code> file</span>
             </div>
             <div class="cmd-row">
-              <code>liv secrets sync</code>
+              <code>liv secret sync</code>
               <span>Copy required secrets to SSH hosts</span>
             </div>
           </div>
@@ -439,7 +439,7 @@ liv ui</pre>
           <div class="cmd-card">
             <div class="cmd-card-head">Machines, Sync &amp; Web UI</div>
             <div class="cmd-row">
-              <code>liv onboard --apply</code>
+              <code>liv doctor --fix</code>
               <span>Check setup &amp; apply recommended fixes</span>
             </div>
             <div class="cmd-row">

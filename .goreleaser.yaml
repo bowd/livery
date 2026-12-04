@@ -8,7 +8,7 @@ before:
   hooks:
     # The Herdr launcher mod ships as its own release asset. It is written under build/ (git-ignored)
     # because goreleaser empties dist/ before building.
-    - sh -c 'mkdir -p build/release && CGO_ENABLED=0 go run ./cmd/liv herdr export-mod --out "build/release/livery-launcher-mod_{{ .Version }}.tar.gz"'
+    - sh -c 'mkdir -p build/release && CGO_ENABLED=0 go run ./cmd/liv apps herdr export-mod --out "build/release/livery-launcher-mod_{{ .Version }}.tar.gz"'
 
 builds:
   - id: liv

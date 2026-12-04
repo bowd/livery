@@ -15,7 +15,7 @@ liv agy studio
 
 When the first argument to `liv` is a registered harness (`claude`, `codex`, `opencode`, `openclaw`, `agy` / `antigravity`), Livery resolves `launchers/<harness>-<profile>.toml`, materializes its home directory and secret helpers, scrubs conflicting caller environment variables (like stray `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in your shell), and replaces its own process via `syscall.Exec`.
 
-If the underlying harness CLI is not yet installed on `PATH`, `liv` **automatically installs it into `~/.local/bin`** on first launch (using the official upstream SHA-verified user-space installer) before exec'ing — or you can pre-install harnesses across your fleet via `install_harnesses = true` in `inventory.toml`, `liv install <agy|claude|codex|opencode|all>`, or `liv env bootstrap <target> --harnesses`.
+If the underlying harness CLI is not yet installed on `PATH`, `liv` **automatically installs it into `~/.local/bin`** on first launch (using the official upstream SHA-verified user-space installer) before exec'ing — or you can pre-install harnesses across your fleet via `install_harnesses = true` in `inventory.toml`, `liv update harnesses --local <agy|claude|codex|opencode|all>`, or `liv env bootstrap <target> --harnesses`.
 
 ---
 
@@ -34,9 +34,9 @@ Each launcher profile chooses one of three `mode` values:
 By default, two `shadow` profiles keep separate conversation histories, or you can pool transcripts, project memories, and history across selected profiles using `session_group`:
 
 ```bash
-liv group list
-liv group set claude gateway work
-liv group set claude personal personal
+liv profile group list
+liv profile group set claude gateway work
+liv profile group set claude personal personal
 ```
 
 Profiles in the `work` group share `~/.local/share/agent-config/homes/groups/work/...` session/memory state while keeping separate auth tokens and model defaults.
@@ -56,9 +56,9 @@ Secrets are **never** stored in `inventory.toml`, `launchers/*.toml`, or Git. La
 
 ### `apiKeyHelper` & Fleet Secret Parity
 
-- For Claude Gateway/API profiles, Livery wires Claude's `apiKeyHelper` to `liv secret-helper store:<name>` inside the Shadow Home's `settings.json`, so credentials are fetched on demand rather than baked into plaintext config files.
-- **`liv secrets status`** generates a random one-time nonce per check and computes `HMAC-SHA256(nonce, secret_value)` locally and on each SSH target via `liv _remote`. It verifies not only that `store:gateway-api-key` exists on `ops@linux-node`, but that its **exact byte value matches** your workstation — without transmitting the secret during checks!
-- **`liv secrets sync`** streams required `store:` secrets from your workstation store directly into remote `liv _remote` stdin over SSH (`BatchMode=yes`), writing `0600` files atomically with zero command-line argv exposure.
+- For Claude Gateway/API profiles, Livery wires Claude's `apiKeyHelper` to `liv _secret-helper store:<name>` inside the Shadow Home's `settings.json`, so credentials are fetched on demand rather than baked into plaintext config files.
+- **`liv secret status`** generates a random one-time nonce per check and computes `HMAC-SHA256(nonce, secret_value)` locally and on each SSH target via `liv _remote`. It verifies not only that `store:gateway-api-key` exists on `ops@linux-node`, but that its **exact byte value matches** your workstation — without transmitting the secret during checks!
+- **`liv secret sync`** streams required `store:` secrets from your workstation store directly into remote `liv _remote` stdin over SSH (`BatchMode=yes`), writing `0600` files atomically with zero command-line argv exposure.
 
 ---
 
@@ -67,19 +67,19 @@ Secrets are **never** stored in `inventory.toml`, `launchers/*.toml`, or Git. La
 Livery embeds a first-party **Herdr** mod (`livery-launcher`) for launching any local or remote agent profile in 2 keystrokes (`Cmd+Shift+N`):
 
 ```bash
-liv herdr install-mod
+liv apps herdr install-mod
 liv apps herdr sync
 ```
 
- What `liv herdr install-mod` sets up:
-1. Installs `~/.config/herdr-app/mods/livery-launcher` and `~/.config/herdr-app/mods/livery-harnesses` (verified by SHA-256 bundle manifests in `liv status` and `liv doctor`).
+What `liv apps herdr install-mod` sets up:
+1. Installs `~/.config/herdr-app/mods/livery-launcher` and `~/.config/herdr-app/mods/livery-harnesses` (verified by SHA-256 bundle manifests in `liv doctor --local` and `liv doctor`).
 2. Binds `cmd-shift-n` → `mod.open:livery-launcher` and `cmd-shift-u` → `mod.open:livery-harnesses` in `~/.config/herdr-app/keys.json`.
-3. Docks the compact `livery-harnesses` fleet status & one-click **`Update`** bar right above the sidebar footer in custom Herdr layouts (matching `liv harnesses status` / `liv harnesses update` on the CLI).
+3. Docks the compact `livery-harnesses` fleet status & one-click **`Update`** bar right above the sidebar footer in custom Herdr layouts (matching `liv update harnesses --check` / `liv update harnesses` and `liv agent restart` on the CLI).
 4. Maintains an `agent-launcher` compatibility symlink so companion mods like `agent-folders` continue working seamlessly.
 
 ### The 3-Step Wizard (`Space → Profile → Launch`)
 1. **Space**: Pick any active or recent local/remote Herdr space — or create a new space on any connected machine.
-2. **Profile**: Live-queries `liv list --json` on the target machine to present all `liv <harness> <profile>` profiles (`Claude · gateway`, `Claude · personal`, `Codex · zai`, saved presets, `knownAgents`, and shell). Press **`Cmd+Enter`** to quick-launch immediately with saved defaults.
+2. **Profile**: Live-queries `liv profile list --json` on the target machine to present all `liv <harness> <profile>` profiles (`Claude · gateway`, `Claude · personal`, `Codex · zai`, saved presets, `knownAgents`, and shell). Press **`Cmd+Enter`** to quick-launch immediately with saved defaults.
 3. **Launch**: Set an initial task prompt, custom tab title, harness-aware mode chips (`Skip perms`, `Plan`, `Full auto`, `YOLO`, `Continue`, `Resume`), placement (`New tab`, `Background`, `Split`, `New worktree…`), and `agent-folders` filing.
 
 ### Fleet-Wide Herdr Templates & Default Harness Overrides

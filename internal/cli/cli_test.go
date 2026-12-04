@@ -51,17 +51,58 @@ profiles = []
 	return dir
 }
 
-func TestUpdateCommandAndRemovedAliases(t *testing.T) {
-	for _, removed := range []string{"update-harnesses", "upgrade-harnesses", "update-skillshare", "upgrade-skillshare"} {
-		if rc := Run([]string{removed}); rc != 2 {
-			t.Fatalf("expected removed alias %q to exit 2, got %d", removed, rc)
+func TestSimplifiedCLISurfaceAndRemovedCommands(t *testing.T) {
+	removed := []string{
+		"run", "list", "ls", "show", "dry-run", "login", "group",
+		"status", "secrets", "drift", "audit", "onboard", "matrix",
+		"migrate", "promote", "herdr", "install", "harnesses", "skillshare",
+		"context", "sources",
+		"update-harnesses", "upgrade-harnesses", "update-skillshare", "upgrade-skillshare",
+	}
+	for _, cmd := range removed {
+		if rc := Run([]string{cmd}); rc != 2 {
+			t.Fatalf("expected removed top-level command %q to exit 2, got %d", cmd, rc)
 		}
+	}
+
+	if rc := Run([]string{"--help"}); rc != 0 {
+		t.Fatalf("expected `liv --help` to exit 0, got %d", rc)
 	}
 	if rc := Run([]string{"update", "--help"}); rc != 0 {
 		t.Fatalf("expected `liv update --help` to exit 0, got %d", rc)
 	}
 	if rc := Run([]string{"update", "bogus"}); rc != 2 {
 		t.Fatalf("expected `liv update bogus` to exit 2, got %d", rc)
+	}
+	if rc := Run([]string{"update", "--check", "bogus"}); rc != 2 {
+		t.Fatalf("expected `liv update --check bogus` to exit 2, got %d", rc)
+	}
+	if rc := Run([]string{"agent", "--help"}); rc != 0 {
+		t.Fatalf("expected `liv agent --help` to exit 0, got %d", rc)
+	}
+	if rc := Run([]string{"agent", "bogus"}); rc != 2 {
+		t.Fatalf("expected `liv agent bogus` to exit 2, got %d", rc)
+	}
+	if rc := Run([]string{"profile", "--help"}); rc != 0 {
+		t.Fatalf("expected `liv profile --help` to exit 0, got %d", rc)
+	}
+	if rc, out := captureStdout(t, func() int { return Run([]string{"profile", "list", "--json"}) }); rc != 0 || !strings.HasPrefix(strings.TrimSpace(out), "[") {
+		t.Fatalf("expected `liv profile list --json` array, got rc=%d out=%q", rc, out)
+	}
+	if rc, out := captureStdout(t, func() int { return Run([]string{"profile", "group", "list", "--json"}) }); rc != 0 || !strings.HasPrefix(strings.TrimSpace(out), "[") {
+		t.Fatalf("expected `liv profile group list --json` array, got rc=%d out=%q", rc, out)
+	}
+	if rc := Run([]string{"secret", "--help"}); rc != 0 {
+		t.Fatalf("expected `liv secret --help` to exit 0, got %d", rc)
+	}
+	if rc, out := captureStdout(t, func() int { return Run([]string{"apps", "herdr", "checksum", "--json"}) }); rc != 0 || !strings.Contains(out, `"bundle_sha256"`) {
+		t.Fatalf("expected `liv apps herdr checksum --json`, got rc=%d out=%q", rc, out)
+	}
+	if rc, out := captureStdout(t, func() int { return Run([]string{"doctor", "--local", "--json"}) }); rc != 0 || !strings.Contains(out, `"secrets_backend"`) {
+		t.Fatalf("expected `liv doctor --local --json`, got rc=%d out=%q", rc, out)
+	}
+	if rc, out := captureStdout(t, func() int { return Run([]string{"claude", "--dry-run", "--role", "builder"}) }); rc != 0 || !strings.Contains(out, `"identity"`) || !strings.Contains(out, `"builder"`) {
+		t.Fatalf("expected `liv claude --dry-run --role builder` JSON with identity, got rc=%d out=%q", rc, out)
 	}
 }
 
@@ -229,9 +270,11 @@ profiles = []
 		t.Fatalf("source sync = (rc=%d, %s)", rc, out)
 	}
 
-	// `liv promote team skill:my-tool --json --repo <local>`
-	rc, out = captureStdout(t, func() int { return Run([]string{"promote", "team", "skill:my-tool", "--json", "--repo", local}) })
+	// `liv source promote team skill:my-tool --json --repo <local>`
+	rc, out = captureStdout(t, func() int {
+		return Run([]string{"source", "promote", "team", "skill:my-tool", "--json", "--repo", local})
+	})
 	if rc != 0 || !strings.Contains(out, `"branch": "livery/promote-skill-my-tool"`) {
-		t.Fatalf("promote = (rc=%d, %s)", rc, out)
+		t.Fatalf("source promote = (rc=%d, %s)", rc, out)
 	}
 }

@@ -35,8 +35,7 @@ Livery (`liv`) separates the **static CLI binary** from your **declarative fleet
 ├── projects/
 │   └── <target>/<slug>/           # Optional per-project CLAUDE.md / AGENTS.md / .mcp.json overlays
 └── provenance/
-    ├── lock.toml                  # SHA-256 lockfile of every file & symlink managed per host
-    └── matrix.md                  # Generated fleet coverage summary (`liv matrix`)
+    └── lock.toml                  # SHA-256 lockfile of every file & symlink managed per host
 ```
 
 ---
@@ -176,14 +175,14 @@ locked = ["hook:org-security-*", "fragment:safety/*"]
 
 - **Offline-first caching**: Local-path sources are read directly from disk. Remote Git URLs (and bare Git repos) are shallow-cloned into `$XDG_STATE_HOME/livery/sources/<name>` via `liv source sync`. `LoadRepo` never blocks on the network — uncached sources record a clear warning until synced.
 - **Precedence & `locked` enforcement**: Local repo items override unlocked upstream items with the same name. Items matching `[sources.<name>].locked` patterns (or marked `locked = true` in upstream metadata) always resolve from upstream, are automatically included during target compilation, and cause `liv check` to fail if the local repo attempts to override or remove them.
-- **Promote-to-upstream (`liv promote`)**: Promote a local skill, MCP server, hook, plugin, fragment, profile, or launcher into an upstream source via `liv promote team skill:my-tool`. Livery copies the item onto a clean feature branch (`livery/promote-<category>-<name>`) without ever mutating `main`, commits cleanly, and prints next-step push / `gh pr create` commands.
+- **Promote-to-upstream (`liv source promote`)**: Promote a local skill, MCP server, hook, plugin, fragment, profile, or launcher into an upstream source via `liv source promote team skill:my-tool`. Livery copies the item onto a clean feature branch (`livery/promote-<category>-<name>`) without ever mutating `main`, commits cleanly, and prints next-step push / `gh pr create` commands.
 
 ---
 
 ## Two-Way Sync & Safety Guarantees
 
 1. **Git-Backed Host Baseline (`livery-base`)**: Every environment's `~/.local/share/livery/skillshare` directory is initialized as its own lightweight local Git repository. Whenever `liv sync` pushes compiled items to a host, it commits the clean state and advances the `livery-base` Git tag.
-2. **Exact Drift Detection (`liv drift`)**: If you install, edit, or delete a skill, MCP server, or hook directly on a remote host (either via CLI or Livery's SSH-tunneled Skillshare UI), Livery diffs the host's live tree against `livery-base` and classifies every change (`skill`, `mcp`, `hook`, `target`, `project`).
+2. **Exact Drift Detection (`liv pull --status`)**: If you install, edit, or delete a skill, MCP server, or hook directly on a remote host (either via CLI or Livery's SSH-tunneled Skillshare UI), Livery diffs the host's live tree against `livery-base` and classifies every change (`skill`, `mcp`, `hook`, `target`, `project`).
 3. **Granular Backward Sync**: When pulling host edits back, you choose per item whether to:
    - **Import / Update Catalog** (promote to the shared library and fan out to other hosts on next push),
    - **Fork as Host Copy** in Catalog,

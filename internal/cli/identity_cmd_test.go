@@ -69,6 +69,16 @@ func TestParseHarnessLaunchArgs(t *testing.T) {
 	if _, _, _, err := parseHarnessLaunchArgs(profiles, "claude", []string{"--meta", "roles=admin"}); err == nil {
 		t.Fatalf("expected reserved meta key to be rejected")
 	}
+
+	// 7. --dry-run works before or after profile, and stops after `--`
+	prof, opts, pass, err = parseHarnessLaunchArgs(profiles, "claude", []string{"--dry-run", "gateway", "--model", "opus"})
+	if err != nil || !opts.DryRun || prof != "gateway" || strings.Join(pass, " ") != "--model opus" {
+		t.Fatalf("unexpected --dry-run before profile parse: prof=%q opts=%+v pass=%v err=%v", prof, opts, pass, err)
+	}
+	prof, opts, pass, err = parseHarnessLaunchArgs(profiles, "claude", []string{"gateway", "--dry-run", "--role", "builder", "--", "--dry-run"})
+	if err != nil || !opts.DryRun || prof != "gateway" || len(opts.Roles) != 1 || strings.Join(pass, " ") != "--dry-run" {
+		t.Fatalf("unexpected --dry-run after profile parse: prof=%q opts=%+v pass=%v err=%v", prof, opts, pass, err)
+	}
 }
 
 func captureRunStdout(t *testing.T, args []string, stdinData []byte) (int, string) {

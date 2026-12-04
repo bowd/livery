@@ -438,7 +438,7 @@ func (d *claudeDriver) BuildPlan(spec map[string]any, userArgs []string, callerE
 			if exe == "" {
 				exe = "liv"
 			}
-			settingsObj["apiKeyHelper"] = fmt.Sprintf("%s secret-helper %s", shellQuote(exe), shellQuote(tok))
+			settingsObj["apiKeyHelper"] = fmt.Sprintf("%s _secret-helper %s", shellQuote(exe), shellQuote(tok))
 		}
 		if len(settingsObj) > 0 {
 			b, _ := json.Marshal(settingsObj)

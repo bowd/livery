@@ -414,7 +414,7 @@ func PromoteToSource(repo *model.Repo, sourceName, category, itemName, branchNam
 	_, _ = runGitCmd(dstRoot, "checkout", baseBranch)
 
 	prCmd := fmt.Sprintf("gh pr create --head %s --base %s --title %q --body %q",
-		targetBranch, baseBranch, commitMsg, fmt.Sprintf("Promoted `%s:%s` via `liv promote`.", cat, itemName))
+		targetBranch, baseBranch, commitMsg, fmt.Sprintf("Promoted `%s:%s` via `liv source promote`.", cat, itemName))
 	var nextSteps []string
 	if !pushed {
 		if remoteURL != "" {

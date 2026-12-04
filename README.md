@@ -139,8 +139,8 @@ A tag with a suffix, such as `v0.2.0-rc.1`, is published as a pre-release and do
 ## Quick Start
 
 ```bash
-# 1. Run guided onboarding & health checks (harnesses, secrets, skillshare, Herdr mod)
-liv onboard --apply
+# 1. Run guided setup & health checks (harnesses, secrets, skillshare, Herdr mod)
+liv doctor --fix
 
 # 2. Discover local, Tailscale, Herdr & ~/.ssh/config hosts and bootstrap a remote box
 liv env discover
@@ -174,7 +174,7 @@ Livery treats every local and remote OS user (`dev@macbook`, `ops@linux-node`, `
 Instead of reinventing Skillshare's package manager or audit engine, `liv ui` orchestrates dedicated `skillshare ui` subprocesses ("slots") behind a single CSRF-protected reverse proxy:
 - **Catalog Slot (`/catalog/skillshare`)** — Runs inside a sandboxed `$HOME` against `catalog/skillshare/config.yaml` (`targets: {}`) so you can install, edit, and security-audit your full library without touching live local harnesses.
 - **Live Remote SSH Tunnel (`/env/<host>/skillshare`)** — Launches the remote host's own `skillshare ui` over a managed SSH loopback tunnel (`-L`) with a stdin-EOF watchdog that terminates the remote process immediately when idle or closed.
-- **Two-Way Sync (`livery-base`)** — Outward pushes (`liv sync`) tag each host's Skillshare Git repo as `livery-base`. Edits made directly on a host are detected automatically (`liv drift` / SSE `Sync · ↑1`) and can be pulled into the shared Catalog, forked, or saved as a host-local override (`env-overrides/<host>.yaml`).
+- **Two-Way Sync (`livery-base`)** — Outward pushes (`liv sync`) tag each host's Skillshare Git repo as `livery-base`. Edits made directly on a host are detected automatically (`liv pull --status` / SSE `Sync · ↑1`) and can be pulled into the shared Catalog, forked, or saved as a host-local override (`env-overrides/<host>.yaml`).
 - **Native & External Importer** — Scans `~/.claude` and `~/.codex` on any host for pre-existing unmanaged skills, MCP servers, hooks, and plugins so you can adopt them into Livery or mark them `external` (`external = ["mcp:ide-*"]`).
 
 ### 3. Ranked Prompt Fragments (`CLAUDE.md` & `AGENTS.md`)
@@ -187,12 +187,12 @@ Keep always-loaded instructions sharp, deduplicated, and within context budgets:
 Run multiple subscriptions, enterprise gateways, and custom model providers side-by-side with zero wrapper shims:
 - **Direct `execve`**: `liv claude gateway ...` scrubs conflicting ambient API keys, configures the profile's home, and `execve`s into `claude` with zero argument mangling.
 - **Shadow Homes (`mode = "shadow"`)**: Symlinks shared skills, hooks, MCP servers, and rendered prompt files from your primary home while isolating OAuth state, `apiKeyHelper`, and provider configs per profile.
-- **Session Groups (`liv group`)**: Share conversation history and project memories across selected profiles (e.g. `session_group = "work"` vs `"personal"`).
-- **Keychain & SSH Secret Parity (`liv secret` / `liv secrets`)**: Store keys in macOS Keychain or `0600` Linux files via symbolic `store:<name>` refs. `liv secrets status` verifies exact byte parity across SSH hosts via salted `HMAC-SHA256` without exposing secret values; `liv secrets sync` propagates missing secrets over SSH stdin.
+- **Session Groups (`liv profile group`)**: Share conversation history and project memories across selected profiles (e.g. `session_group = "work"` vs `"personal"`).
+- **Keychain & SSH Secret Parity (`liv secret`)**: Store keys in macOS Keychain or `0600` Linux files via symbolic `store:<name>` refs. `liv secret status` verifies exact byte parity across SSH hosts via salted `HMAC-SHA256` without exposing secret values; `liv secret sync` propagates missing secrets over SSH stdin.
 
 ### 5. Native Herdr Launcher Mod (`Cmd+Shift+N`)
-If you use **Herdr**, `liv herdr install-mod` installs the embedded `livery-launcher` mod and binds `Cmd+Shift+N` to a keyboard-first 3-step launcher (`Space → Profile → Launch`):
-- Queries `liv list --json` live on whichever local or remote machine owns the selected Herdr space.
+If you use **Herdr**, `liv apps herdr install-mod` installs the embedded `livery-launcher` and `livery-harnesses` mods and binds `Cmd+Shift+N` to a keyboard-first 3-step launcher (`Space → Profile → Launch`):
+- Queries `liv profile list --json` live on whichever local or remote machine owns the selected Herdr space.
 - Supports `Cmd+Enter` quick launch, harness-specific flag chips (`Skip perms`, `Plan`, `Full auto`, `YOLO`, `Continue`, `Resume`), custom task prompts, split/background/worktree placement, and `agent-folders` filing.
 - `liv apps` also syncs launcher profiles directly into Herdr `programs.json`/templates, **T3 Code** custom providers, and **OpenClaw** profiles.
 

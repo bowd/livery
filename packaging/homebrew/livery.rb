@@ -43,7 +43,7 @@ class Livery < Formula
         brew install skillshare
 
       If you use Herdr, install the Livery launcher mod:
-        liv herdr install-mod
+        liv apps herdr install-mod
     EOS
   end
 

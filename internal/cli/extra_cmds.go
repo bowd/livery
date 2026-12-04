@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/bowd/livery/internal/apps"
@@ -44,29 +45,22 @@ func promptYesNo(r *bufio.Reader, label string, defYes bool) bool {
 	return ln == "y" || ln == "yes"
 }
 
-// --- Onboarding & Follow-up Flow (`liv onboard`) ------------------------------------------------
+// --- Guided Checklist & Interactive Fixes (`liv doctor --fix`) ----------------------------------
 
-func cmdOnboard(args []string) int {
-	fs := flag.NewFlagSet("onboard", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "output JSON report")
-	apply := fs.Bool("apply", false, "interactively apply pending fixes")
-	repoFlag := fs.String("repo", "", "path to livery repo")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	root := *repoFlag
+func runDoctorFix(repoFlag string, asJSON bool, apply bool) int {
+	root := repoFlag
 	if root == "" {
 		root = optionalRepoRoot()
 	}
 	rep := fleet.ComputeOnboarding(root)
-	if *asJSON {
+	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(rep)
 		return 0
 	}
 
-	fmt.Println("Livery onboarding & health checklist")
+	fmt.Println("Livery setup & health checklist")
 	fmt.Printf("  detected harnesses : %s\n\n", strings.Join(rep.Harnesses, ", "))
 	for _, s := range rep.Steps {
 		icon := "[ok  ]"
@@ -85,7 +79,7 @@ func cmdOnboard(args []string) int {
 	}
 	fmt.Println()
 
-	if *apply {
+	if apply {
 		r := bufio.NewReader(os.Stdin)
 		for _, s := range rep.Steps {
 			if s.Status != "action" {
@@ -93,8 +87,8 @@ func cmdOnboard(args []string) int {
 			}
 			switch s.ID {
 			case "herdr-mod":
-				if promptYesNo(r, "Install/update Herdr livery-launcher mod now?", true) {
-					_ = cmdHerdr([]string{"install-mod"})
+				if promptYesNo(r, "Install/update Herdr livery-launcher & livery-harnesses mods now?", true) {
+					_ = cmdAppsHerdr([]string{"install-mod"})
 				}
 			case "secrets":
 				if strings.Contains(s.Command, "import-t3") {
@@ -113,23 +107,45 @@ func cmdOnboard(args []string) int {
 			fmt.Println("Optional next steps: run `liv ui`, `liv profile new`, or `liv env discover`.")
 		}
 	} else {
-		fmt.Printf("%d action item(s) remaining. Run `liv onboard --apply` or follow the commands above.\n", rep.PendingCount)
+		fmt.Printf("%d action item(s) remaining. Follow the commands above or re-run `liv doctor --fix`.\n", rep.PendingCount)
 	}
 	return 0
 }
 
-// --- Easy Profile Onboarding & Editing (`liv profile`) ------------------------------------------
+// --- Profiles & Session Groups (`liv profile`) --------------------------------------------------
 
 func cmdProfile(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: liv profile <list|blueprints|new|edit|rm>")
-		return 2
+	sub := "list"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		rest = args[1:]
+	} else if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		sub = "help"
 	}
-	sub := args[0]
-	rest := args[1:]
 	switch sub {
+	case "-h", "--help", "help":
+		fmt.Print(`usage: liv profile [list|show|login|new|edit|rm|group|blueprints]
+
+Commands:
+  liv profile [list] [--json] [--harness <h>]   list configured launcher profiles
+  liv profile show <harness> <profile>          show profile metadata and secret status
+  liv profile login <harness> <profile>         run interactive OAuth login inside profile home
+  liv profile new [harness name] [flags]        create a new profile (interactive wizard if omitted)
+  liv profile edit <id> [flags]                 edit an existing launcher profile
+  liv profile rm <id>                           delete a launcher profile
+  liv profile group <list|set>                  manage shared memory/session groups
+  liv profile blueprints                        list built-in profile blueprints
+`)
+		return 0
 	case "list", "ls":
-		return cmdList(rest)
+		return cmdProfileList(rest)
+	case "show":
+		return cmdProfileShow(rest)
+	case "login":
+		return cmdProfileLogin(rest)
+	case "group":
+		return cmdProfileGroup(rest)
 	case "blueprints":
 		bps := model.LauncherBlueprints()
 		for _, bp := range bps {
@@ -157,7 +173,7 @@ func cmdProfile(args []string) int {
 		fmt.Printf("Removed launcher profile %s\n", fs.Arg(0))
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "liv profile: unknown subcommand %q\n", sub)
+		fmt.Fprintf(os.Stderr, "liv profile: unknown subcommand %q (expected list, show, login, new, edit, rm, group, blueprints)\n", sub)
 		return 2
 	}
 }
@@ -299,24 +315,23 @@ func cmdProfileSave(isEdit bool, args []string) int {
 			}
 		}
 	}
-	next = append(next, fmt.Sprintf("liv dry-run %s %s", in.Harness, prof))
+	next = append(next, fmt.Sprintf("liv %s --dry-run %s", in.Harness, prof))
 	next = append(next, "liv apps herdr sync")
 	fmt.Printf("Next: %s\n", strings.Join(next, " && "))
 	return 0
 }
 
-// --- Memory / Session Groups (`liv group`) ------------------------------------------------------
+// --- Memory / Session Groups (`liv profile group`) ----------------------------------------------
 
-func cmdGroup(args []string) int {
+func cmdProfileGroup(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: liv group <list|set>")
-		return 2
+		args = []string{"list"}
 	}
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
 	case "list", "ls":
-		fs := flag.NewFlagSet("group list", flag.ContinueOnError)
+		fs := flag.NewFlagSet("profile group list", flag.ContinueOnError)
 		asJSON := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
 			return 2
@@ -339,7 +354,7 @@ func cmdGroup(args []string) int {
 		}
 		return 0
 	case "set":
-		fs := flag.NewFlagSet("group set", flag.ContinueOnError)
+		fs := flag.NewFlagSet("profile group set", flag.ContinueOnError)
 		repoFlag := fs.String("repo", "", "path to livery repo")
 		if err := fs.Parse(rest); err != nil {
 			return 2
@@ -351,7 +366,7 @@ func cmdGroup(args []string) int {
 		} else if len(pos) == 3 {
 			id, grp = pos[0]+"-"+pos[1], pos[2]
 		} else {
-			fmt.Fprintln(os.Stderr, "usage: liv group set <harness> <profile> <group|none>  OR  liv group set <id> <group|none>")
+			fmt.Fprintln(os.Stderr, "usage: liv profile group set <harness> <profile> <group|none>  OR  liv profile group set <id> <group|none>")
 			return 2
 		}
 		root, err := mustRepoRoot(*repoFlag)
@@ -360,7 +375,7 @@ func cmdGroup(args []string) int {
 			return 1
 		}
 		if err := model.UpdateLauncherGroup(root, id, grp); err != nil {
-			fmt.Fprintln(os.Stderr, "liv group set:", err)
+			fmt.Fprintln(os.Stderr, "liv profile group set:", err)
 			return 1
 		}
 		if grp == "" || grp == "none" || grp == "default" {
@@ -368,10 +383,10 @@ func cmdGroup(args []string) int {
 		} else {
 			fmt.Printf("Assigned %s -> memory/session group %q\n", id, grp)
 		}
-		fmt.Printf("Next: liv dry-run %s && liv sync\n", id)
+		fmt.Printf("Next: liv sync\n")
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "liv group: unknown subcommand %q\n", sub)
+		fmt.Fprintf(os.Stderr, "liv profile group: unknown subcommand %q (expected list, set)\n", sub)
 		return 2
 	}
 }
@@ -479,8 +494,119 @@ func cmdAppsHerdr(args []string) int {
 		}
 		fmt.Printf("Removed Herdr program %s\n", args[1])
 		return 0
+	case "checksum":
+		return cmdHerdrChecksum(args[1:])
+	case "export-mod":
+		return cmdHerdrExportMod(args[1:])
+	case "status":
+		fs := flag.NewFlagSet("apps herdr status", flag.ContinueOnError)
+		herdrDir := fs.String("herdr-dir", "", "Herdr config dir (default ~/.config/herdr-app)")
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		st := herdr.Status(*herdrDir)
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(st)
+			return 0
+		}
+		fmt.Printf("Herdr config     : %s (present=%v)\n", st.HerdrDir, st.HerdrPresent)
+		fmt.Printf("Mod dir          : %s (installed=%v)\n", st.ModDir, st.Installed)
+		fmt.Printf("Bundled SHA-256  : %s\n", st.ExpectedSHA256)
+		if st.InstalledSHA256 != "" {
+			fmt.Printf("Installed SHA-256: %s (up_to_date=%v)\n", st.InstalledSHA256, st.UpToDate)
+		}
+		if len(st.DriftedFiles) > 0 {
+			fmt.Printf("Drifted files    : %s\n", strings.Join(st.DriftedFiles, ", "))
+		}
+		if st.SymlinkTarget != "" {
+			fmt.Printf("Symlink          : -> %s\n", st.SymlinkTarget)
+		}
+		fmt.Printf("Compat alias     : agent-launcher -> livery-launcher (%v)\n", st.CompatAlias)
+		fmt.Printf("Harnesses mod    : %s (installed=%v, docked=%v)\n", herdr.HarnessesModName, st.HarnessesModInstalled, st.DockedLayouts)
+		fmt.Printf("Keybinding       : cmd-shift-n = %q (bound=%v)\n", st.KeyValue, st.KeyBound)
+		return 0
+	case "install-mod":
+		fs := flag.NewFlagSet("apps herdr install-mod", flag.ContinueOnError)
+		herdrDir := fs.String("herdr-dir", "", "Herdr config dir")
+		symlink := fs.Bool("symlink", false, "symlink to livery repo source for development")
+		noCompat := fs.Bool("no-compat-alias", false, "do not maintain agent-launcher compatibility symlink")
+		noKeys := fs.Bool("no-keys", false, "do not update keys.json")
+		noDock := fs.Bool("no-dock", false, "do not dock livery-harnesses bar into custom Herdr layouts")
+		repoFlag := fs.String("repo", "", "path to livery repo (for --symlink)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		repoRoot := *repoFlag
+		if *symlink && repoRoot == "" {
+			repoRoot = optionalRepoRoot()
+		}
+		st, err := herdr.InstallMod(herdr.InstallOptions{
+			HerdrDir:      *herdrDir,
+			RepoRoot:      repoRoot,
+			Symlink:       *symlink,
+			CompatAlias:   !*noCompat,
+			UpdateKeys:    !*noKeys,
+			DockHarnesses: !*noDock,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv apps herdr install-mod:", err)
+			return 1
+		}
+		fmt.Printf("Installed %s & %s into %s (sha256:%s)\n", herdr.ModName, herdr.HarnessesModName, filepath.Dir(st.ModDir), st.ExpectedSHA256[:12])
+		if st.CompatAlias {
+			fmt.Println("  maintained compat symlink: agent-launcher -> livery-launcher")
+		}
+		if st.KeyBound {
+			fmt.Printf("  bound cmd-shift-n -> mod.open:%s, cmd-shift-u -> mod.open:%s in keys.json\n", herdr.ModName, herdr.HarnessesModName)
+		}
+		if len(st.DockedLayouts) > 0 {
+			fmt.Printf("  docked %s sidebar bar into layout(s): %s\n", herdr.HarnessesModName, strings.Join(st.DockedLayouts, ", "))
+		}
+		if st.HerdrAppBin != "" {
+			for _, md := range []string{st.ModDir, filepath.Join(filepath.Dir(st.ModDir), herdr.HarnessesModName)} {
+				if out, err := herdr.CheckMod(md); err == nil {
+					fmt.Printf("  %s\n", out)
+				} else {
+					fmt.Fprintf(os.Stderr, "  herdr-app check warning: %s\n", out)
+				}
+			}
+		}
+		return 0
+	case "check-mod":
+		fs := flag.NewFlagSet("apps herdr check-mod", flag.ContinueOnError)
+		modDir := fs.String("mod-dir", "", "mod directory to check")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		out, err := herdr.CheckMod(*modDir)
+		if out != "" {
+			fmt.Println(out)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv apps herdr check-mod:", err)
+			return 1
+		}
+		return 0
+	case "uninstall-mod":
+		fs := flag.NewFlagSet("apps herdr uninstall-mod", flag.ContinueOnError)
+		herdrDir := fs.String("herdr-dir", "", "Herdr config dir")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		if err := herdr.UninstallMod(*herdrDir); err != nil {
+			fmt.Fprintln(os.Stderr, "liv apps herdr uninstall-mod:", err)
+			return 1
+		}
+		fmt.Println("Uninstalled livery-launcher & livery-harnesses mods from Herdr.")
+		return 0
+	case "-h", "--help", "help":
+		fmt.Fprintln(os.Stderr, "usage: liv apps herdr <list|sync|set|rm|status|install-mod|check-mod|checksum|export-mod|uninstall-mod>")
+		return 0
 	default:
-		fmt.Fprintln(os.Stderr, "usage: liv apps herdr <list|sync|set|rm>")
+		fmt.Fprintln(os.Stderr, "usage: liv apps herdr <list|sync|set|rm|status|install-mod|check-mod|checksum|export-mod|uninstall-mod>")
 		return 2
 	}
 }
@@ -633,14 +759,14 @@ func cmdAppsOpenClaw(args []string) int {
 // --- Herdr mod checksum & archive export helpers ------------------------------------------------
 
 func cmdHerdrChecksum(args []string) int {
-	fs := flag.NewFlagSet("herdr checksum", flag.ContinueOnError)
+	fs := flag.NewFlagSet("apps herdr checksum", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "output JSON manifest")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	m, err := herdr.BundleManifest()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv herdr checksum:", err)
+		fmt.Fprintln(os.Stderr, "liv apps herdr checksum:", err)
 		return 1
 	}
 	if *asJSON {
@@ -657,14 +783,14 @@ func cmdHerdrChecksum(args []string) int {
 }
 
 func cmdHerdrExportMod(args []string) int {
-	fs := flag.NewFlagSet("herdr export-mod", flag.ContinueOnError)
+	fs := flag.NewFlagSet("apps herdr export-mod", flag.ContinueOnError)
 	outPath := fs.String("out", "dist/livery-launcher-mod.tar.gz", "output tar.gz path")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	sha, m, err := herdr.ExportModArchive(*outPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv herdr export-mod:", err)
+		fmt.Fprintln(os.Stderr, "liv apps herdr export-mod:", err)
 		return 1
 	}
 	fmt.Printf("%s  %s (bundle_sha256=%s)\n", sha, *outPath, m.BundleSHA256)

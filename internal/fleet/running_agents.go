@@ -1721,7 +1721,7 @@ esac`
 	return spawned.Address, nil
 }
 
-// SpawnDetachedRestart launches `liv harnesses restart --worker ...` in a detached session so
+// SpawnDetachedRestart launches `liv agent restart --worker ...` in a detached session so
 // idle-waiting survives CLI/Herdr exec completion and updates restarts.json live.
 func SpawnDetachedRestart(addr string, opts RestartOptions) (*ScheduledRestart, error) {
 	// Cancel any existing watcher for this address first
@@ -1731,7 +1731,7 @@ func SpawnDetachedRestart(addr string, opts RestartOptions) (*ScheduledRestart, 
 	if err != nil {
 		exe = "liv"
 	}
-	args := []string{"harnesses", "restart", "--worker", "--poll", opts.PollInterval.String(), "--timeout", opts.Timeout.String()}
+	args := []string{"agent", "restart", "--worker", "--poll", opts.PollInterval.String(), "--timeout", opts.Timeout.String()}
 	if opts.Force {
 		args = append(args, "--force")
 	}

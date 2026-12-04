@@ -487,7 +487,7 @@ func (s *Server) apiProfilesSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	prof := model.DeriveProfileName(id, in.Harness, in.Profile)
-	followups = append(followups, fmt.Sprintf("liv dry-run %s %s", in.Harness, prof))
+	followups = append(followups, fmt.Sprintf("liv %s --dry-run %s", in.Harness, prof))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"id":        id,

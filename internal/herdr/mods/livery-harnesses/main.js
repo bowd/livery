@@ -1,5 +1,5 @@
 // Livery Fleet Harnesses: docked sidebar bar + fleet-wide harness updater & stale agent restarter.
-// Managed by Livery (`liv herdr install-mod`).
+// Managed by Livery (`liv apps herdr install-mod`).
 //
 // Mount modes:
 //   1. Docked sidebar bar (`props: { dock: true }`) right above `sidebar-footer`
@@ -83,7 +83,7 @@ async function refreshFleetStatus(force = false) {
   }
   patchState({ checking: true, error: "" });
   try {
-    const rep = await runLivJSON(["harnesses", "status", "--json"], 45000);
+    const rep = await runLivJSON(["update", "harnesses", "--check", "--json"], 45000);
     patchState({ checking: false, report: rep, error: "" });
   } catch (e) {
     patchState({ checking: false, error: String(e?.message || e || "status check failed") });
@@ -100,7 +100,7 @@ async function updateFleetHarnesses(targetId, harnessName) {
     : "all outdated harnesses";
   patchState({ updating: true, updatingLabel: label, error: "", lastAction: "" });
   try {
-    const args = ["harnesses", "update", "--json"];
+    const args = ["update", "harnesses", "--json"];
     if (targetId) args.push("--target", targetId);
     if (harnessName) args.push(harnessName);
     const res = await runLivJSON(args, 300000);
@@ -132,7 +132,7 @@ async function updateFleetHarnesses(targetId, harnessName) {
 }
 
 async function scheduleAgentRestart(addrOrAll, force) {
-  const args = ["harnesses", "restart", "--detach", "--json"];
+  const args = ["agent", "restart", "--detach", "--json"];
   if (force) args.push("--force");
   args.push(addrOrAll);
   try {
@@ -156,7 +156,7 @@ async function scheduleAgentRestart(addrOrAll, force) {
 
 async function cancelAgentRestart(addrOrAll) {
   try {
-    await runLivJSON(["harnesses", "restart", "--cancel", "--json", addrOrAll], 15000);
+    await runLivJSON(["agent", "restart", "--cancel", "--json", addrOrAll], 15000);
     patchState({ lastAction: `Canceled restart (${addrOrAll})`, error: "" });
     await refreshFleetStatus(true);
   } catch (e) {

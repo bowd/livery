@@ -88,14 +88,14 @@ func ComputeOnboarding(repoRoot string) OnboardingReport {
 			steps = append(steps, OnboardStep{
 				ID: "herdr-mod", Status: "action", Title: "Update Herdr launcher mod",
 				Detail:   fmt.Sprintf("Installed mod differs from bundled checksum sha256:%s (drifted: %s).", shortExp, strings.Join(hs.DriftedFiles, ", ")),
-				Command:  "liv herdr install-mod",
+				Command:  "liv apps herdr install-mod",
 				ActionID: "herdr-install-mod",
 			})
 		} else {
 			steps = append(steps, OnboardStep{
 				ID: "herdr-mod", Status: "action", Title: "Install Herdr launcher mod",
 				Detail:   "Adds the flat searchable `liv <harness> <profile>` wizard on Cmd+Shift+N.",
-				Command:  "liv herdr install-mod",
+				Command:  "liv apps herdr install-mod",
 				ActionID: "herdr-install-mod",
 			})
 		}
@@ -201,7 +201,7 @@ func ComputeOnboarding(repoRoot string) OnboardingReport {
 		steps = append(steps, OnboardStep{
 			ID: "groups", Status: "optional", Title: "Organize memory / session groups",
 			Detail:  "Group profiles (e.g. `work` vs `personal`) to share conversation memory cleanly without mixing auth.",
-			Command: "liv group set claude personal personal",
+			Command: "liv profile group set claude personal personal",
 		})
 	}
 

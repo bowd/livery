@@ -262,7 +262,7 @@ func cmdCtxAdd(args []string) int {
 	return 0
 }
 
-// --- Upstream Sources (`liv source` / `liv sources`) --------------------------------------------
+// --- Upstream Sources (`liv source`) ------------------------------------------------------------
 
 func cmdSource(args []string) int {
 	sub := "list"
@@ -273,11 +273,12 @@ func cmdSource(args []string) int {
 	}
 	switch sub {
 	case "-h", "--help", "help":
-		fmt.Print(`usage: liv source [list|sync] [--json] [--repo <dir>]
+		fmt.Print(`usage: liv source [list|sync|promote]
 
 Commands:
-  liv source [list] [--json]   list [sources.*] mounted from inventory.toml
-  liv source sync [--json]     clone or fast-forward pull remote [sources.*] into local cache
+  liv source [list] [--json]                              list [sources.*] mounted from inventory.toml
+  liv source sync [--json]                                clone or fast-forward pull remote [sources.*] into local cache
+  liv source promote <src> <cat:item> [--branch] [--push] promote a local item onto a clean feature branch in an upstream source
 `)
 		return 0
 	case "list", "ls":
@@ -378,15 +379,18 @@ Commands:
 		}
 		return 0
 
+	case "promote":
+		return cmdSourcePromote(rest)
+
 	default:
-		fmt.Fprintf(os.Stderr, "liv source: unknown subcommand %q (expected list, sync)\n", sub)
+		fmt.Fprintf(os.Stderr, "liv source: unknown subcommand %q (expected list, sync, promote)\n", sub)
 		return 2
 	}
 }
 
-// --- Promote-to-Upstream (`liv promote`) --------------------------------------------------------
+// --- Promote-to-Upstream (`liv source promote`) -------------------------------------------------
 
-func cmdPromote(args []string) int {
+func cmdSourcePromote(args []string) int {
 	var pos []string
 	var branchName string
 	var repoFlag string
@@ -397,15 +401,15 @@ func cmdPromote(args []string) int {
 		a := args[i]
 		switch {
 		case a == "-h" || a == "--help":
-			fmt.Print(`usage: liv promote <source> <category:name> [--branch <branch>] [--push] [--json] [--repo <dir>]
+			fmt.Print(`usage: liv source promote <source> <category:name> [--branch <branch>] [--push] [--json] [--repo <dir>]
 
 Promote a local skill, MCP server, hook, plugin, agent, extra, fragment, profile, or launcher
 onto a clean feature branch in a mounted upstream source repository.
 
 Examples:
-  liv promote team skill:my-tool
-  liv promote team fragment:style/concise --branch feat/style-concise
-  liv promote team mcp:github --push
+  liv source promote team skill:my-tool
+  liv source promote team fragment:style/concise --branch feat/style-concise
+  liv source promote team mcp:github --push
 `)
 			return 0
 		case a == "--push" || a == "-push":
@@ -414,7 +418,7 @@ Examples:
 			asJSON = true
 		case a == "--branch" || a == "-branch" || a == "-b":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "liv promote: missing value for --branch")
+				fmt.Fprintln(os.Stderr, "liv source promote: missing value for --branch")
 				return 2
 			}
 			i++
@@ -423,7 +427,7 @@ Examples:
 			branchName = strings.TrimPrefix(a, "--branch=")
 		case a == "--repo" || a == "-repo":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "liv promote: missing value for --repo")
+				fmt.Fprintln(os.Stderr, "liv source promote: missing value for --repo")
 				return 2
 			}
 			i++
@@ -431,7 +435,7 @@ Examples:
 		case strings.HasPrefix(a, "--repo="):
 			repoFlag = strings.TrimPrefix(a, "--repo=")
 		case strings.HasPrefix(a, "-"):
-			fmt.Fprintf(os.Stderr, "liv promote: unknown flag %q\n", a)
+			fmt.Fprintf(os.Stderr, "liv source promote: unknown flag %q\n", a)
 			return 2
 		default:
 			pos = append(pos, a)
@@ -439,13 +443,13 @@ Examples:
 	}
 
 	if len(pos) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: liv promote <source> <category:name> [--branch <br>] [--push]")
+		fmt.Fprintln(os.Stderr, "usage: liv source promote <source> <category:name> [--branch <br>] [--push]")
 		return 2
 	}
 	sourceName := strings.TrimSpace(pos[0])
 	cat, itemName, err := fleet.ParsePromoteItemRef(pos[1])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv promote:", err)
+		fmt.Fprintln(os.Stderr, "liv source promote:", err)
 		return 2
 	}
 
@@ -461,7 +465,7 @@ Examples:
 	}
 	res, err := fleet.PromoteToSource(repo, sourceName, cat, itemName, branchName, push)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv promote:", err)
+		fmt.Fprintln(os.Stderr, "liv source promote:", err)
 		return 1
 	}
 	if asJSON {

@@ -324,7 +324,7 @@ func checkSkillshareGitPlan(tp *TargetPlan, t *model.Target, sroot string, local
 				Path: sroot,
 				Kind: "dir",
 				Role: "skillshare-git",
-				Note: strings.Join(reasons, "; ") + " (run liv drift / liv pull or pass --force)",
+				Note: strings.Join(reasons, "; ") + " (run liv pull --status / liv pull or pass --force)",
 			})
 		}
 	}
@@ -911,7 +911,7 @@ func CheckSecretsStatus(repo *model.Repo, targets []*model.Target) []TargetSecre
 			case "missing":
 				ok = false
 				if scheme == "store" && localHMAC != "" {
-					label = "MISSING (present locally -> run `liv secrets sync`)"
+					label = "MISSING (present locally -> run `liv secret sync`)"
 				} else if scheme == "store" {
 					label = fmt.Sprintf("MISSING (run `liv secret set %s`)", targetName)
 				} else {
@@ -922,7 +922,7 @@ func CheckSecretsStatus(repo *model.Repo, targets []*model.Target) []TargetSecre
 					if fmt.Sprint(rec["hmac"]) == localHMAC {
 						label = "in-sync"
 					} else {
-						label = "DIFFERS from controller (run `liv secrets sync`)"
+						label = "DIFFERS from controller (run `liv secret sync`)"
 						ok = false
 					}
 				}
@@ -1044,10 +1044,10 @@ func RunDoctorReport(repo *model.Repo, targets []*model.Target) (string, bool) {
 		if hs.Installed && hs.UpToDate && hs.KeyBound {
 			lines = append(lines, fmt.Sprintf("== herdr mod: ok (livery-launcher sha256:%s)", shortExp))
 		} else if hs.Installed && !hs.UpToDate {
-			lines = append(lines, fmt.Sprintf("== herdr mod: [ERR] outdated/drifted (expected sha256:%s; run `liv herdr install-mod`)", shortExp))
+			lines = append(lines, fmt.Sprintf("== herdr mod: [ERR] outdated/drifted (expected sha256:%s; run `liv apps herdr install-mod`)", shortExp))
 			issues++
 		} else {
-			lines = append(lines, "== herdr mod: [ERR] not installed (run `liv herdr install-mod`)")
+			lines = append(lines, "== herdr mod: [ERR] not installed (run `liv apps herdr install-mod`)")
 			issues++
 		}
 	}

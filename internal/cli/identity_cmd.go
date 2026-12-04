@@ -14,6 +14,7 @@ import (
 )
 
 type harnessLaunchOpts struct {
+	DryRun   bool
 	Roles    []string
 	Meta     map[string]any
 	DocPaths []string
@@ -23,7 +24,7 @@ func (o harnessLaunchOpts) hasIdentityFlags() bool {
 	return len(o.Roles) > 0 || len(o.Meta) > 0 || len(o.DocPaths) > 0
 }
 
-// parseHarnessLaunchArgs parses optional Livery pre-flags (`--role`/`-r`, `--meta k=v`, `--doc path`)
+// parseHarnessLaunchArgs parses optional Livery pre-flags (`--dry-run`, `--role`/`-r`, `--meta k=v`, `--doc path`)
 // and an optional profile name before forwarding all remaining arguments verbatim to the harness.
 // Supports both `liv claude --role builder [args...]` and `liv claude gateway --role builder [args...]`.
 func parseHarnessLaunchArgs(profiles map[string]map[string]any, harness string, args []string) (profileName string, opts harnessLaunchOpts, passArgs []string, err error) {
@@ -35,6 +36,10 @@ func parseHarnessLaunchArgs(profiles map[string]map[string]any, harness string, 
 			return profileName, opts, args[i+1:], nil
 		}
 		switch {
+		case a == "--dry-run" || a == "-dry-run":
+			opts.DryRun = true
+			i++
+			continue
 		case a == "--role" || a == "-r":
 			if i+1 >= len(args) {
 				return "", opts, nil, fmt.Errorf("%s requires a role name", a)

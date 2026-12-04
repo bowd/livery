@@ -1,6 +1,6 @@
 // Livery Launcher Wizard: stepped keyboard-first launcher for starting an agent
 // or shell thread in any space across local and remote machines.
-// Managed by Livery (`liv herdr install-mod`).
+// Managed by Livery (`liv apps herdr install-mod`).
 //
 // Steps:
 //   1. Space   — pick an existing space (any machine) or create a new space
@@ -241,29 +241,20 @@ function readFolders() {
   return Array.isArray(list) ? list.filter((f) => f && typeof f.id === "string" && typeof f.name === "string") : [];
 }
 
-// Query `liv list --json` (falling back to legacy `agent-launch` / `al`) on local or remote machine.
+// Query `liv profile list --json` on local or remote machine.
 async function fetchLiveryProfiles(machine) {
   const cmd =
     'for b in liv "$HOME/.local/bin/liv" /opt/homebrew/bin/liv /usr/local/bin/liv "$HOME/.nix-profile/bin/liv" /run/current-system/sw/bin/liv; do ' +
-    'if command -v "$b" >/dev/null 2>&1; then printf "CLI=liv\n"; exec "$b" list --json; fi; ' +
-    'if [ -x "$b" ]; then printf "CLI=liv\n"; exec "$b" list --json; fi; ' +
-    "done; " +
-    'for b in agent-launch al "$HOME/.local/bin/agent-launch" "$HOME/.local/bin/al"; do ' +
-    'if command -v "$b" >/dev/null 2>&1; then printf "CLI=agent-launch\n"; exec "$b" list --json; fi; ' +
-    'if [ -x "$b" ]; then printf "CLI=agent-launch\n"; exec "$b" list --json; fi; ' +
+    'if command -v "$b" >/dev/null 2>&1; then exec "$b" profile list --json; fi; ' +
+    'if [ -x "$b" ]; then exec "$b" profile list --json; fi; ' +
     "done; exit 127";
   try {
     const r = await exec("sh", ["-lc", cmd], { on: machine ?? null, timeout: 8000 });
-    if (r.code !== 0) return { installed: false, cli: null, profiles: [] };
-    const out = String(r.stdout || "");
-    const nl = out.indexOf("\n");
-    const first = nl >= 0 ? out.slice(0, nl).trim() : "";
-    const cli = first.startsWith("CLI=") ? first.slice(4) : "liv";
-    const jsonText = first.startsWith("CLI=") && nl >= 0 ? out.slice(nl + 1) : out;
-    const parsed = JSON.parse(jsonText || "[]");
-    return { installed: true, cli, profiles: Array.isArray(parsed) ? parsed : [] };
+    if (r.code !== 0) return { installed: false, profiles: [] };
+    const parsed = JSON.parse(String(r.stdout || "[]"));
+    return { installed: true, profiles: Array.isArray(parsed) ? parsed : [] };
   } catch {
-    return { installed: false, cli: null, profiles: [] };
+    return { installed: false, profiles: [] };
   }
 }
 
@@ -389,7 +380,6 @@ export default class LiveryLauncher extends View {
         agents: cache[key]?.agents ?? nmCache[key] ?? [],
         al: cache[key]?.al ?? [],
         alInstalled: cache[key]?.alInstalled ?? null,
-        cli: cache[key]?.cli ?? null,
         error: null,
       };
     }
@@ -483,14 +473,13 @@ export default class LiveryLauncher extends View {
       const nextAgents = agentsRes.status === "fulfilled" ? agentsRes.value : (prev.agents ?? []);
       const nextAl = alRes.status === "fulfilled" ? alRes.value.profiles : (prev.al ?? []);
       const alInstalled = alRes.status === "fulfilled" ? alRes.value.installed : prev.alInstalled;
-      const cli = alRes.status === "fulfilled" ? alRes.value.cli : prev.cli;
       const error = agentsRes.status === "rejected" && !nextAgents.length ? "Could not check installed agents on this machine" : null;
-      this.machineData[key] = { loading: false, agents: nextAgents, al: nextAl, alInstalled, cli, error };
+      this.machineData[key] = { loading: false, agents: nextAgents, al: nextAl, alInstalled, error };
       try {
         const prevCache = shared(SHARED_CACHE) ?? {};
         setShared(SHARED_CACHE, {
           ...prevCache,
-          [key]: { agents: nextAgents, al: nextAl, alInstalled, cli, at: Date.now() },
+          [key]: { agents: nextAgents, al: nextAl, alInstalled, at: Date.now() },
         });
       } catch {}
       cx.notify();
@@ -566,7 +555,6 @@ export default class LiveryLauncher extends View {
     });
 
     const items = [];
-    const cliName = data.cli || "liv";
 
     // 1. Livery (`liv <harness> <profile>`) profiles — flat, consistent, searchable
     const alKeys = new Set();
@@ -574,14 +562,9 @@ export default class LiveryLauncher extends View {
       const h = (p.harness || "").toLowerCase();
       const hm = harnessMeta(h);
       const profName = deriveProfileName(p);
-      const useLiv = cliName === "liv" || Array.isArray(p.command);
       const argv = Array.isArray(p.command) && p.command.length
         ? p.command
-        : useLiv
-          ? ["liv", h, profName]
-          : p.shim
-            ? [p.shim]
-            : ["agent-launch", "run", p.id];
+        : ["liv", h, profName];
 
       alKeys.add(p.id);
       if (p.shim) alKeys.add(p.shim);
@@ -589,7 +572,7 @@ export default class LiveryLauncher extends View {
       const legacyKey = `al:${p.id}`;
       items.push({
         kind: "livery",
-        section: cliName === "liv" ? "Livery profiles" : "Launch profiles",
+        section: "Livery profiles",
         key: `liv:${h}:${profName}`,
         legacyKey,
         id: p.id,
@@ -598,7 +581,6 @@ export default class LiveryLauncher extends View {
         name: displayName,
         harness: h || "agent",
         argv,
-        needsDashDash: !useLiv && argv[0] === "agent-launch",
         shim: p.shim || "",
         authMode: p.auth_mode || "",
         isolationMode: p.mode || "",
@@ -738,9 +720,6 @@ export default class LiveryLauncher extends View {
     const extraArgs = parseArgs(argsText);
     const combinedExtra = [...modeArgs, ...extraArgs];
     if (!combinedExtra.length) return [...profile.argv];
-    if (profile.needsDashDash) {
-      return [...profile.argv, "--", ...combinedExtra];
-    }
     return [...profile.argv, ...combinedExtra];
   }
 
@@ -1477,7 +1456,6 @@ export default class LiveryLauncher extends View {
 
     const uninstalledCount = (data.agents ?? []).filter((a) => !a.installed).length;
     const targetMachineLabel = this.target?.machine ?? "this computer";
-    const cliLabel = data.cli === "agent-launch" ? "agent-launch" : "livery";
 
     return v_flex()
       .flex_1()
@@ -1589,9 +1567,9 @@ export default class LiveryLauncher extends View {
             data.alInstalled === false
               ? `No liv CLI on ${targetMachineLabel} (using installed agents & presets)`
               : data.alInstalled === true && (data.al?.length ?? 0) === 0
-                ? `${cliLabel} found on ${targetMachineLabel} (0 profiles yet)`
+                ? `livery found on ${targetMachineLabel} (0 profiles yet)`
                 : data.alInstalled === true
-                  ? `${data.al.length} ${cliLabel} profile${data.al.length === 1 ? "" : "s"} on ${targetMachineLabel}`
+                  ? `${data.al.length} livery profile${data.al.length === 1 ? "" : "s"} on ${targetMachineLabel}`
                   : "",
           )
           .when(uninstalledCount > 0, (el) =>

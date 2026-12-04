@@ -15,7 +15,7 @@ export CGO_ENABLED = 0
 T ?=
 ARGS = $(if $(T),--target $(T),)
 
-.PHONY: build install dist test check plan sync matrix doctor audit ui onboard discover herdr-install secrets-status secrets-sync secrets-import-t3
+.PHONY: build install dist test check plan sync doctor ui discover herdr-install secret-status secret-sync secret-import-t3
 
 build:
 	@mkdir -p build
@@ -38,11 +38,8 @@ dist: build
 	  tar -czf dist/livery_$(VERSION)_$${os}_$${arch}.tar.gz -C dist/stage liv; \
 	  rm -rf dist/stage; \
 	done
-	./$(BIN) herdr export-mod --out dist/livery-launcher-mod_$(VERSION).tar.gz
+	./$(BIN) apps herdr export-mod --out dist/livery-launcher-mod_$(VERSION).tar.gz
 	@(cd dist && (sha256sum *.tar.gz 2>/dev/null || shasum -a 256 *.tar.gz) > checksums.txt)
-
-onboard: build
-	./$(BIN) onboard
 
 test:
 	$(GO) test -v ./...
@@ -57,14 +54,8 @@ plan: build
 sync: build
 	./$(BIN) sync $(ARGS)
 
-matrix: build
-	./$(BIN) matrix
-
 doctor: build
 	./$(BIN) doctor $(ARGS)
-
-audit: build
-	./$(BIN) audit $(ARGS)
 
 ui: build
 	./$(BIN) ui $(UI_ARGS)
@@ -73,13 +64,13 @@ discover: build
 	./$(BIN) env discover
 
 herdr-install: build
-	./$(BIN) herdr install-mod
+	./$(BIN) apps herdr install-mod
 
-secrets-status: build
-	./$(BIN) secrets status $(ARGS)
+secret-status: build
+	./$(BIN) secret status $(ARGS)
 
-secrets-sync: build
-	./$(BIN) secrets sync $(ARGS)
+secret-sync: build
+	./$(BIN) secret sync $(ARGS)
 
-secrets-import-t3: build
-	./$(BIN) secrets import-t3 $(ARGS)
+secret-import-t3: build
+	./$(BIN) secret import-t3 $(ARGS)
