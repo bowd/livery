@@ -15,6 +15,7 @@ import (
 	"github.com/bowd/livery/internal/launcher"
 	"github.com/bowd/livery/internal/model"
 	"github.com/bowd/livery/internal/secrets"
+	"github.com/bowd/livery/internal/skillshare"
 )
 
 func (s *Server) handleExtraAPI(w http.ResponseWriter, r *http.Request) bool {
@@ -148,6 +149,9 @@ func (s *Server) apiMatrixCell(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if in.Category == "hooks" && in.Item == skillshare.BuiltinIdentityHookName && in.Enabled {
+		_, _ = skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot())
+	}
 	s.slots.InvalidatePreviewTarget(in.Env)
 	s.invalidateSyncCache(in.Env)
 	s.scheduleSlotSyncCheck("env/" + in.Env)
@@ -169,6 +173,9 @@ func (s *Server) apiMatrixRow(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	if in.Category == "hooks" && in.Item == skillshare.BuiltinIdentityHookName && in.EnableAll {
+		_, _ = skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot())
 	}
 	s.slots.InvalidatePreviewEnvs()
 	s.invalidateSyncCache("")
@@ -254,6 +261,12 @@ func (s *Server) apiProfileBundleSave(w http.ResponseWriter, r *http.Request) {
 	if err := model.SaveProfile(s.currentRepoRoot(), in.ID, in.Description, in.Extends, in.Fragments, in.Skills, in.MCP, in.Hooks, in.Agents, in.Extras, in.Plugins, in.Launchers); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	for _, h := range in.Hooks {
+		if h == skillshare.BuiltinIdentityHookName {
+			_, _ = skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot())
+			break
+		}
 	}
 	s.slots.InvalidatePreviewEnvs()
 	s.invalidateSyncCache("")

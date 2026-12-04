@@ -46,7 +46,10 @@
   function renderSourceBadges(source, locked) {
     let html = "";
     if (source) {
-      html += `<span class="tag tag-source" title="Mounted read-only from upstream source '${esc(source)}'">${esc(source)}</span>`;
+      const tip = source === "builtin"
+        ? "Built into Livery (wires Claude, Codex, Antigravity & OpenCode when enabled)"
+        : `Mounted read-only from upstream source '${esc(source)}'`;
+      html += `<span class="tag tag-source" title="${tip}">${esc(source)}</span>`;
     }
     if (locked) {
       html += `<span class="tag tag-locked" title="Locked by upstream source — cannot be disabled or overridden locally">locked</span>`;

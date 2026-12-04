@@ -778,22 +778,6 @@ func RenderAgents(repo *model.Repo, _ *model.Target) ([]*Item, error) {
 	return items, nil
 }
 
-func targetRemovesIdentityHook(t *model.Target) bool {
-	if t == nil {
-		return false
-	}
-	if t.ExternalHook("livery-identity") {
-		return true
-	}
-	for _, rem := range t.Remove {
-		cat, itemID := model.ParseRemoveEntry(rem)
-		if cat == "hook" && itemID == "livery-identity" {
-			return true
-		}
-	}
-	return false
-}
-
 func resolveLivBinForHome(binDir, home string) string {
 	binDir = strings.TrimRight(strings.TrimSpace(binDir), "/")
 	if binDir == "" {
@@ -905,17 +889,30 @@ export default LiveryPlugin;
 }
 
 // RenderIdentityHooks emits native hook/plugin files for Antigravity (`agy`) and OpenCode
-// on targets that have those harnesses enabled. (Claude & Codex hooks are wired via
-// `CompileEnvSkillshareConfig` into stock skillshare's hooks.entries.)
-func RenderIdentityHooks(repo *model.Repo, t *model.Target, launcherIDs []string) ([]*Item, error) {
-	if !t.SkillshareManageHooks || targetRemovesIdentityHook(t) {
+// on targets that have `hook:livery-identity` enabled via Matrix or Profile (and have those
+// harnesses enabled). Claude & Codex hooks are wired via `CompileEnvSkillshareConfig` into
+// stock skillshare's hooks.entries under the same `livery-identity` hook toggle.
+func RenderIdentityHooks(repo *model.Repo, t *model.Target, launcherIDs, hooks []string) ([]*Item, error) {
+	if t == nil || t.ExternalHook(skillshare.BuiltinIdentityHookName) {
+		return nil, nil
+	}
+	enabled := sliceHas(hooks, skillshare.BuiltinIdentityHookName)
+	if !enabled {
+		for _, h := range skillshare.LoadCatalogForRepo(repo).Hooks {
+			if h.Name == skillshare.BuiltinIdentityHookName && h.Locked {
+				enabled = true
+				break
+			}
+		}
+	}
+	if !enabled {
 		return nil, nil
 	}
 	wantAGY := false
 	wantOpenCode := false
 	for _, st := range t.EffectiveSkillshareTargets() {
 		switch strings.ToLower(strings.TrimSpace(st)) {
-		case "agy", "antigravity", "gemini":
+		case "agy", "antigravity", "antigravity-cli", "gemini":
 			wantAGY = true
 		case "opencode":
 			wantOpenCode = true
@@ -1024,7 +1021,7 @@ func RenderTarget(repo *model.Repo, t *model.Target) (*Rendered, error) {
 	if err != nil {
 		return nil, err
 	}
-	idHookItems, err := RenderIdentityHooks(repo, t, launchers)
+	idHookItems, err := RenderIdentityHooks(repo, t, launchers, hooks)
 	if err != nil {
 		return nil, err
 	}
