@@ -211,8 +211,11 @@ func saveBinVerCache(entries map[string]string) {
 }
 
 func normalizeProbeHarnesses(harnesses []string) []string {
-	if len(harnesses) == 0 {
+	if harnesses == nil {
 		return []string{"claude", "codex", "agy", "opencode"}
+	}
+	if len(harnesses) == 0 {
+		return nil
 	}
 	seen := map[string]bool{}
 	var out []string
@@ -224,9 +227,6 @@ func normalizeProbeHarnesses(harnesses []string) []string {
 				out = append(out, h)
 			}
 		}
-	}
-	if len(out) == 0 {
-		return []string{"claude", "codex", "agy", "opencode"}
 	}
 	sort.Strings(out)
 	return out

@@ -350,3 +350,42 @@ printf '%s|%s|%s\n' \
 		t.Fatalf("ver_from_real output = %q, want %q", got, "2.1.336|0.174.0|")
 	}
 }
+
+func TestRemoteSpeculativeScriptValidShellAndPython(t *testing.T) {
+	for _, includeResume := range []bool{false, true} {
+		script := buildRemoteSpeculativeScript([]string{"claude", "codex"}, includeResume)
+		if strings.Contains(script, "%!") {
+			t.Fatalf("fmt.Sprintf error in remote speculative script (resume=%v)", includeResume)
+		}
+		cmd := exec.Command("sh", "-n")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sh -n failed on speculative script (resume=%v): %v\n%s", includeResume, err, string(out))
+		}
+		if pyBin, err := exec.LookPath("python3"); err == nil {
+			_, rest, ok := strings.Cut(script, "<<'PY_SPEC_PROBE_EOF'\n")
+			if !ok {
+				t.Fatalf("missing heredoc marker in speculative script")
+			}
+			pySrc, _, ok := strings.Cut(rest, "\nPY_SPEC_PROBE_EOF")
+			if !ok {
+				t.Fatalf("missing heredoc end in speculative script")
+			}
+			pyCmd := exec.Command(pyBin, "-c", "import sys; compile(sys.stdin.read(), '<spec>', 'exec')")
+			pyCmd.Stdin = strings.NewReader(pySrc)
+			if out, err := pyCmd.CombinedOutput(); err != nil {
+				t.Fatalf("python compile failed (resume=%v): %v\n%s", includeResume, err, string(out))
+			}
+		}
+	}
+
+	if got := normalizeProbeHarnesses(nil); len(got) != 4 {
+		t.Fatalf("normalizeProbeHarnesses(nil) = %v, want 4 defaults", got)
+	}
+	if got := normalizeProbeHarnesses([]string{}); len(got) != 0 {
+		t.Fatalf("normalizeProbeHarnesses(empty) = %v, want empty skip", got)
+	}
+	if !isSemverComm("2.1.336") || isSemverComm("bash") || isSemverComm("2.1") {
+		t.Fatalf("unexpected isSemverComm behavior")
+	}
+}
