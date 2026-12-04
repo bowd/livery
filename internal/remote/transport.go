@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,6 +154,76 @@ func RsyncTree(t *model.Target, srcDir, dstAbs string) error {
 
 // PullHostSkillshareConfig reads a target's live HOME and ~/.local/share/livery/skillshare/config.yaml
 // (local or over SSH) so `liv pull` can sync host edits back into the central git repo.
+// ReadTargetFile reads a single file from a local or remote SSH target (up to 2 MiB).
+// Supports both `~/...` and absolute paths (e.g. `/home/user/agents/admin/AGENTS.md`).
+func ReadTargetFile(t *model.Target, filePath string) (data []byte, exists bool, err error) {
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" {
+		return nil, false, fmt.Errorf("file path is required")
+	}
+	const maxBytes = 2 << 20
+	if t.IsLocal() {
+		home := t.Home
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		abs := filePath
+		if abs == "~" {
+			abs = home
+		} else if strings.HasPrefix(abs, "~/") {
+			abs = filepath.Join(home, abs[2:])
+		}
+		f, oerr := os.Open(abs)
+		if os.IsNotExist(oerr) {
+			return nil, false, nil
+		}
+		if oerr != nil {
+			return nil, false, oerr
+		}
+		defer f.Close()
+		b, rerr := io.ReadAll(io.LimitReader(f, maxBytes))
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		return b, true, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	script := fmt.Sprintf(`P=%s
+case "$P" in
+  "~") P="$HOME" ;;
+  "~/"*) P="$HOME/${P#~/}" ;;
+esac
+if [ -f "$P" ]; then
+  printf '__EXISTS__=1\n'
+  head -c %d "$P"
+else
+  printf '__EXISTS__=0\n'
+fi`, shSingleQuote(filePath), maxBytes)
+	args := append(append([]string(nil), SSHOpts...), t.SSH, sshShCmd(script))
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd.Env = sshEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if rerr := cmd.Run(); rerr != nil {
+		msg := cleanSSHStderr(stderr.String())
+		if msg == "" {
+			msg = rerr.Error()
+		}
+		return nil, false, fmt.Errorf("%s: read %s: %s", t.ID, filePath, msg)
+	}
+	raw := stdout.Bytes()
+	if bytes.HasPrefix(raw, []byte("__EXISTS__=1\n")) {
+		return raw[len("__EXISTS__=1\n"):], true, nil
+	}
+	if bytes.HasPrefix(raw, []byte("__EXISTS__=0\n")) {
+		return nil, false, nil
+	}
+	return nil, false, fmt.Errorf("%s: unexpected read response for %s", t.ID, filePath)
+}
+
 func PullHostSkillshareConfig(t *model.Target, cfgRel string) (home string, rawYAML []byte, exists bool, err error) {
 	if t.IsLocal() {
 		home = t.Home

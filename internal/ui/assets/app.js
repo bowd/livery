@@ -2768,7 +2768,7 @@
 
             ${projectEntries.length ? `
               <div class="ov-row">
-                <div class="ov-key">Projects (${projectEntries.length})</div>
+                <div class="ov-key">Skillshare Projects (${projectEntries.length})</div>
                 <div class="ov-val">
                   ${projectEntries.map(([pRoot, pCfg]) => {
                     const tgts = (pCfg && Array.isArray(pCfg.targets)) ? pCfg.targets : [];
@@ -2777,6 +2777,51 @@
                 </div>
               </div>` : ""}
           </div>
+
+          ${(() => {
+            const overlays = Array.isArray(bundle.overlays) ? bundle.overlays : [];
+            return `
+              <div class="card">
+                <div class="card-head">
+                  <div class="row" style="gap:8px">
+                    <h2 class="card-title">Project Overlays</h2>
+                    ${overlays.length ? `<span class="tag">${overlays.length}</span>` : ""}
+                  </div>
+                  <button type="button" class="btn btn-sm" id="st-add-overlay">+ Add overlay</button>
+                </div>
+                ${!overlays.length ? `
+                  <div class="card-body small muted">No project-folder overlays configured for <span class="mono">${esc(tid)}</span>. Project overlays project static files, project-scoped MCP servers, or <code>codex_trust</code> into specific directories on this host.</div>
+                ` : overlays.map((o) => {
+                  const files = Array.isArray(o.files) ? o.files : [];
+                  const omcps = Array.isArray(o.mcp) ? o.mcp : [];
+                  const oskills = Array.isArray(o.skills) ? o.skills : [];
+                  return `
+                    <div class="list-row" style="align-items:flex-start;gap:12px">
+                      <div style="flex:1;min-width:0">
+                        <div class="row" style="gap:8px;flex-wrap:wrap">
+                          <span class="mono" style="font-weight:600">${esc(o.slug)}</span>
+                          <span class="xs mono subtle">${esc(o.path)}</span>
+                          ${o.codex_trust ? `<span class="tag tag-ok">codex trusted</span>` : ""}
+                        </div>
+                        ${o.why ? `<div class="xs muted" style="margin-top:3px">${esc(o.why)}</div>` : ""}
+                        <div class="chip-wrap" style="margin-top:8px">
+                          ${files.map((f) => `
+                            <button type="button" class="ov-pill clickable mono" data-ov-file-slug="${esc(o.slug)}" data-ov-file-name="${esc(f.name)}" title="View, edit, or untrack ${esc(f.name)}">
+                              <span class="ov-pill-src">file</span>
+                              <span>${esc(f.name)}</span>
+                            </button>`).join("")}
+                          ${omcps.map((m) => `<span class="ov-pill mono"><span class="ov-pill-src">mcp</span><span>${esc(m)}</span></span>`).join("")}
+                          ${oskills.map((sk) => `<span class="ov-pill mono"><span class="ov-pill-src">skill</span><span>${esc(sk)}</span></span>`).join("")}
+                        </div>
+                      </div>
+                      <div class="row" style="gap:6px;flex-shrink:0">
+                        <button type="button" class="btn btn-sm" data-ov-add-file="${esc(o.slug)}">+ File</button>
+                        <button type="button" class="btn btn-sm" data-ov-edit="${esc(o.slug)}">Edit</button>
+                      </div>
+                    </div>`;
+                }).join("")}
+              </div>`;
+          })()}
 
           ${(() => {
             const unRep = bundle.unmanaged;
@@ -2921,6 +2966,23 @@
     if (bootLiv) bootLiv.onclick = () => confirmBootstrapLiv(tid);
     document.getElementById("st-install").onclick = () => confirmInstallSkillshare(tid);
     document.getElementById("st-remove").onclick = () => confirmRemoveHost(tid);
+
+    // Project Overlay handlers
+    const overlaysList = Array.isArray(bundle.overlays) ? bundle.overlays : [];
+    const addOvBtn = document.getElementById("st-add-overlay");
+    if (addOvBtn) addOvBtn.onclick = () => openOverlayEditModal(tid, null);
+    for (const btn of main.querySelectorAll("[data-ov-edit]")) {
+      btn.onclick = () => {
+        const ovObj = overlaysList.find((x) => x.slug === btn.dataset.ovEdit);
+        if (ovObj) openOverlayEditModal(tid, ovObj);
+      };
+    }
+    for (const btn of main.querySelectorAll("[data-ov-add-file]")) {
+      btn.onclick = () => openOverlayFileModal(tid, btn.dataset.ovAddFile, "", true);
+    }
+    for (const btn of main.querySelectorAll("[data-ov-file-slug]")) {
+      btn.onclick = () => openOverlayFileModal(tid, btn.dataset.ovFileSlug, btn.dataset.ovFileName, false);
+    }
 
     // Auto-scan native/external items the first time Overview opens for a host
     if (!bundle.unmanaged && !state.unmanagedScanning[tid]) {
@@ -3230,8 +3292,31 @@
             <span class="xs subtle">will be written &amp; synced</span>
           </div>
           <div class="card-body">
-            ${pushChanges.map((c) => {
+            ${pushChanges.map((c, idx) => {
               const cls = c.sym === "+" ? "tag-ok" : c.sym === "-" ? "tag-bad" : c.sym === "!" ? "tag-bad" : "tag-accent";
+              if (c.sym === "!") {
+                const opts = [
+                  `<option value="skip" selected>Skip (leave untouched)</option>`,
+                  c.can_pull ? `<option value="pull">Pull host → Livery (only this file)</option>` : "",
+                  `<option value="overwrite">Overwrite host (backup first)</option>`,
+                  c.role === "overlay" ? `<option value="untrack">Untrack (stop syncing, keep host file)</option>` : "",
+                ].filter(Boolean).join("");
+                return `
+                  <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+                    <div class="row-between" style="gap:10px;align-items:center;flex-wrap:wrap">
+                      <div class="row" style="gap:8px;min-width:0;flex:1">
+                        <span class="tag ${cls} mono">${esc(c.sym)} ${esc(c.kind)}</span>
+                        <span class="mono small" style="word-break:break-all">${esc(c.path)}</span>
+                      </div>
+                      <div class="row" style="gap:6px;flex-shrink:0">
+                        <button type="button" class="btn btn-sm" data-sync-diff-idx="${idx}" data-sync-diff-path="${esc(c.path)}">Diff</button>
+                        <select class="input" style="max-width:255px;padding:4px 8px;font-size:12px" data-sync-file-path="${esc(c.path)}">${opts}</select>
+                      </div>
+                    </div>
+                    ${c.note ? `<div class="xs muted" style="margin-top:4px">${esc(c.note)}${c.source_path ? ` · <span class="mono">${esc(c.source_path)}</span>` : ""}</div>` : ""}
+                    <div class="hidden" id="sync-diff-box-${idx}" style="margin-top:8px"></div>
+                  </div>`;
+              }
               return `<div class="list-row" style="padding:7px 0"><div class="row" style="gap:8px"><span class="tag ${cls} mono">${esc(c.sym)} ${esc(c.kind)}</span><span class="mono small">${esc(c.path)}</span></div>${c.note ? `<span class="xs muted">${esc(c.note)}</span>` : ""}</div>`;
             }).join("")}
             ${(st.skillshare_lines || []).length ? `<div class="xs mono subtle" style="margin-top:8px">${st.skillshare_lines.map((l) => esc(l)).join("<br/>")}</div>` : ""}
@@ -3243,11 +3328,14 @@
 
     const buttons = [{ label: "Close", cls: "btn" }];
     if (!hasErr && (hasPull || hasPush)) {
+      const hasConflicts = pushChanges.some((c) => c.sym === "!");
       const applyLabel = hasPull && hasPush
         ? `Apply sync (Pull ${pullItems.length}, then Push)`
         : hasPull
           ? `Apply ${pullItems.length} edit(s) to Catalog`
-          : `Push changes to ${tid}`;
+          : hasConflicts
+            ? `Apply sync to ${tid}`
+            : `Push changes to ${tid}`;
       buttons.push({
         label: applyLabel,
         cls: "btn btn-pri",
@@ -3255,11 +3343,13 @@
         onClick: async (applyBtn) => {
           const footerBtns = [...document.querySelectorAll("#modal-footer button")];
           const selects = [...document.querySelectorAll("[data-sync-pull-id]")];
+          const fileSelects = [...document.querySelectorAll("[data-sync-file-path]")];
           const prog = document.getElementById("sync-progress");
           const setBusy = (msg) => {
             setModalLocked(true);
             for (const b of footerBtns) b.disabled = true;
             for (const s of selects) s.disabled = true;
+            for (const s of fileSelects) s.disabled = true;
             if (applyBtn) applyBtn.innerHTML = `<span class="spinner"></span><span>${esc(msg)}</span>`;
             if (prog) {
               prog.classList.remove("hidden");
@@ -3271,6 +3361,7 @@
             setModalLocked(false);
             for (const b of footerBtns) b.disabled = false;
             for (const s of selects) s.disabled = false;
+            for (const s of fileSelects) s.disabled = false;
             if (applyBtn) applyBtn.textContent = applyLabel;
             if (prog) {
               prog.classList.remove("hidden");
@@ -3297,8 +3388,25 @@
               delete state.ssSlotMeta["catalog"];
             }
             if (hasPush) {
-              setBusy(`Pushing updates to ${tid}…`);
-              await apiPost(`/api/targets/${encodeURIComponent(tid)}/sync`, { confirm: true });
+              const pullPaths = [];
+              const untrackPaths = [];
+              const forcePaths = [];
+              const skipPaths = [];
+              for (const el of fileSelects) {
+                const p = el.dataset.syncFilePath;
+                if (el.value === "pull") pullPaths.push(p);
+                else if (el.value === "untrack") untrackPaths.push(p);
+                else if (el.value === "overwrite") forcePaths.push(p);
+                else skipPaths.push(p);
+              }
+              setBusy(`Applying sync on ${tid}…`);
+              await apiPost(`/api/targets/${encodeURIComponent(tid)}/sync`, {
+                confirm: true,
+                pull_paths: pullPaths,
+                untrack_paths: untrackPaths,
+                force_paths: forcePaths,
+                skip_paths: skipPaths,
+              });
               const curSlot = state.ssSlotMeta[`env/${tid}`];
               if (!curSlot || curSlot.mode !== "live") {
                 delete state.ssSlotMeta[`env/${tid}`];
@@ -3325,6 +3433,255 @@
       });
     }
     openModal({ title: `Sync · ${tid}`, wide: true, bodyHtml, buttons });
+
+    // Bind inline Diff toggle buttons inside Sync modal
+    for (const btn of document.querySelectorAll("[data-sync-diff-idx]")) {
+      btn.onclick = async () => {
+        const idx = btn.dataset.syncDiffIdx;
+        const fpath = btn.dataset.syncDiffPath;
+        const box = document.getElementById(`sync-diff-box-${idx}`);
+        if (!box) return;
+        if (!box.classList.contains("hidden") && box.dataset.loaded === "1") {
+          box.classList.add("hidden");
+          btn.textContent = "Diff";
+          return;
+        }
+        box.classList.remove("hidden");
+        if (box.dataset.loaded === "1") {
+          btn.textContent = "Hide diff";
+          return;
+        }
+        btn.disabled = true;
+        box.innerHTML = `<div class="xs muted row" style="gap:6px;padding:6px 0"><span class="spinner"></span><span>Fetching live file from ${esc(tid)}…</span></div>`;
+        try {
+          const d = await apiPost(`/api/targets/${encodeURIComponent(tid)}/file-diff`, { path: fpath });
+          box.dataset.loaded = "1";
+          box.innerHTML = renderInlineFileDiff(d, tid);
+          btn.textContent = "Hide diff";
+        } catch (err) {
+          box.innerHTML = `<div class="xs" style="color:var(--bad);padding:4px 0">Failed to load diff: ${esc(err.message)}</div>`;
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
+  }
+
+  function renderInlineFileDiff(d, tid) {
+    const aLines = String(d.repo_content || "").replace(/\r\n/g, "\n").split("\n");
+    const bLines = String(d.host_content || "").replace(/\r\n/g, "\n").split("\n");
+    // Simple LCS line diff (capped for huge files so UI stays instant)
+    let diffHtml = "";
+    if (aLines.length * bLines.length <= 250000) {
+      const m = aLines.length, n = bLines.length;
+      const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+      for (let i = m - 1; i >= 0; i--) {
+        for (let j = n - 1; j >= 0; j--) {
+          dp[i][j] = aLines[i] === bLines[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+      const rows = [];
+      let i = 0, j = 0;
+      while (i < m && j < n) {
+        if (aLines[i] === bLines[j]) {
+          rows.push({ t: " ", s: aLines[i] });
+          i++; j++;
+        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+          rows.push({ t: "-", s: aLines[i] });
+          i++;
+        } else {
+          rows.push({ t: "+", s: bLines[j] });
+          j++;
+        }
+      }
+      while (i < m) { rows.push({ t: "-", s: aLines[i++] }); }
+      while (j < n) { rows.push({ t: "+", s: bLines[j++] }); }
+      diffHtml = rows.map((r) => {
+        const bg = r.t === "+" ? "rgba(34,197,94,0.14)" : r.t === "-" ? "rgba(239,68,68,0.14)" : "transparent";
+        const col = r.t === "+" ? "var(--ok)" : r.t === "-" ? "var(--bad)" : "inherit";
+        return `<div style="background:${bg};color:${col};padding:0 8px;white-space:pre-wrap;word-break:break-word">${esc(r.t + " " + r.s)}</div>`;
+      }).join("");
+    } else {
+      diffHtml = `<div style="padding:8px" class="xs muted">File too large for inline line diff (repo: ${aLines.length} lines, host: ${bLines.length} lines).</div>`;
+    }
+    return `
+      <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--bg-soft, var(--surface))">
+        <div class="row-between xs" style="padding:6px 10px;border-bottom:1px solid var(--border);background:var(--surface)">
+          <span><strong style="color:var(--bad)">− Livery repo</strong>${d.source_path ? ` (<span class="mono">${esc(d.source_path)}</span>)` : ""} &nbsp;vs&nbsp; <strong style="color:var(--ok)">+ Live on ${esc(tid)}</strong></span>
+          <span class="mono subtle">${d.host_exists ? "" : "missing on host"}</span>
+        </div>
+        <div class="mono xs" style="max-height:260px;overflow:auto;padding:4px 0;line-height:1.45">${diffHtml}</div>
+      </div>`;
+  }
+
+  function openOverlayEditModal(tid, ov) {
+    const isNew = !ov;
+    const slugVal = ov ? ov.slug : "";
+    const pathVal = ov ? ov.path : "";
+    const whyVal = ov ? (ov.why || "") : "";
+    const trustVal = ov ? Boolean(ov.codex_trust) : true;
+    const mcpVal = ov && Array.isArray(ov.mcp) ? ov.mcp.join(", ") : "";
+    const skillsVal = ov && Array.isArray(ov.skills) ? ov.skills.join(", ") : "";
+    const allMCPs = ((state.data.catalog && state.data.catalog.mcp) || []).map((x) => x.name || x.id).filter(Boolean);
+
+    const bodyHtml = `
+      <div class="field">
+        <label>Overlay slug ${isNew ? "(folder name under projects/&lt;env&gt;/)" : ""}</label>
+        <input class="input mono" id="ov-slug" value="${esc(slugVal)}" placeholder="admin" ${isNew ? "" : "disabled"} />
+      </div>
+      <div class="field">
+        <label>Directory path on ${esc(tid)}</label>
+        <input class="input mono" id="ov-path" value="${esc(pathVal)}" placeholder="/home/user/workspace/my-project" />
+      </div>
+      <div class="field">
+        <label>Notes / why (optional)</label>
+        <input class="input" id="ov-why" value="${esc(whyVal)}" placeholder="Project-scoped MCP or static instructions" />
+      </div>
+      <div class="field">
+        <label>Project-scoped MCP servers (comma-separated${allMCPs.length ? `; available: ${esc(allMCPs.slice(0, 8).join(", "))}` : ""})</label>
+        <input class="input mono" id="ov-mcp" value="${esc(mcpVal)}" placeholder="nixos" />
+      </div>
+      <div class="field">
+        <label>Project-scoped skills (comma-separated, optional)</label>
+        <input class="input mono" id="ov-skills" value="${esc(skillsVal)}" placeholder="" />
+      </div>
+      <label class="row small" style="gap:8px;margin-top:8px;cursor:pointer">
+        <input type="checkbox" id="ov-trust" ${trustVal ? "checked" : ""} />
+        <span>Trust folder in Codex (<code>codex_trust = true</code>)</span>
+      </label>
+    `;
+
+    const buttons = [{ label: "Cancel", cls: "btn" }];
+    if (!isNew) {
+      buttons.push({
+        label: "Remove overlay",
+        cls: "btn btn-bad",
+        close: false,
+        onClick: async (btn) => {
+          if (!confirm(`Remove project overlay "${slugVal}" from Livery?\n\nFiles already on ${tid} will be left untouched.`)) return;
+          btn.disabled = true;
+          try {
+            await apiPost(`/api/targets/${encodeURIComponent(tid)}/overlay-rm`, { confirm: true, slug: slugVal });
+            await loadBundle(tid, true);
+            await refreshState(true);
+            closeModal(true);
+            toast(`Removed overlay "${slugVal}" (host files kept)`, "ok");
+          } catch (err) {
+            btn.disabled = false;
+            toast(err.message, "err");
+          }
+        },
+      });
+    }
+    buttons.push({
+      label: isNew ? "Add overlay" : "Save overlay",
+      cls: "btn btn-pri",
+      close: false,
+      onClick: async (btn) => {
+        const slug = document.getElementById("ov-slug").value.trim();
+        const fsPath = document.getElementById("ov-path").value.trim();
+        const why = document.getElementById("ov-why").value.trim();
+        const mcps = document.getElementById("ov-mcp").value.split(",").map((s) => s.trim()).filter(Boolean);
+        const skills = document.getElementById("ov-skills").value.split(",").map((s) => s.trim()).filter(Boolean);
+        const codexTrust = document.getElementById("ov-trust").checked;
+        if (!slug || !fsPath) {
+          toast("Slug and directory path are required", "warn");
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await apiPost(`/api/targets/${encodeURIComponent(tid)}/overlay-save`, {
+            slug, path: fsPath, why, mcp: mcps, skills, codex_trust: codexTrust,
+          });
+          await loadBundle(tid, true);
+          await refreshState(true);
+          closeModal(true);
+          toast(`Saved project overlay "${slug}"`, "ok");
+        } catch (err) {
+          btn.disabled = false;
+          toast(err.message, "err");
+        }
+      },
+    });
+    openModal({ title: isNew ? `Add Project Overlay · ${tid}` : `Project Overlay · ${slugVal}`, bodyHtml, buttons });
+  }
+
+  async function openOverlayFileModal(tid, slug, filename, isNew) {
+    let content = "";
+    let fullPath = "";
+    if (!isNew) {
+      try {
+        const res = await apiGet(`/api/targets/${encodeURIComponent(tid)}/overlay-file?slug=${encodeURIComponent(slug)}&file=${encodeURIComponent(filename)}`);
+        content = res.content || "";
+        fullPath = res.path || "";
+      } catch (err) {
+        toast(err.message, "err");
+        return;
+      }
+    }
+    const bodyHtml = `
+      ${isNew ? `
+        <div class="field">
+          <label>Filename</label>
+          <input class="input mono" id="ovf-name" placeholder="AGENTS.md" />
+        </div>` : `<div class="xs mono subtle" style="margin-bottom:8px">Projected to: ${esc(fullPath || filename)}</div>`}
+      <div class="field">
+        <label>File contents (static file in Livery repo — not compiled from prompt fragments)</label>
+        <textarea class="input mono" id="ovf-content" rows="16" style="font-size:12px;line-height:1.45">${esc(content)}</textarea>
+      </div>
+    `;
+    const buttons = [{ label: "Cancel", cls: "btn" }];
+    if (!isNew) {
+      buttons.push({
+        label: "Untrack (keep on host)",
+        cls: "btn btn-bad",
+        close: false,
+        onClick: async (btn) => {
+          if (!confirm(`Stop tracking "${filename}" in overlay "${slug}"?\n\nLivery will leave the live file on ${tid} untouched.`)) return;
+          btn.disabled = true;
+          try {
+            await apiPost(`/api/targets/${encodeURIComponent(tid)}/overlay-untrack-file`, { slug, file: filename });
+            await loadBundle(tid, true);
+            await refreshState(true);
+            closeModal(true);
+            toast(`Untracked ${filename} (live file on ${tid} kept)`, "ok");
+          } catch (err) {
+            btn.disabled = false;
+            toast(err.message, "err");
+          }
+        },
+      });
+    }
+    buttons.push({
+      label: "Save file",
+      cls: "btn btn-pri",
+      close: false,
+      onClick: async (btn) => {
+        const fn = isNew ? document.getElementById("ovf-name").value.trim() : filename;
+        const bodyText = document.getElementById("ovf-content").value;
+        if (!fn) {
+          toast("Filename is required", "warn");
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await apiPost(`/api/targets/${encodeURIComponent(tid)}/overlay-save`, { slug, file: fn, content: bodyText });
+          await loadBundle(tid, true);
+          await refreshState(true);
+          closeModal(true);
+          toast(`Saved ${slug}/${fn} — click Sync to push`, "ok");
+        } catch (err) {
+          btn.disabled = false;
+          toast(err.message, "err");
+        }
+      },
+    });
+    openModal({
+      title: isNew ? `Add file to overlay · ${slug}` : `Overlay file · ${slug}/${filename}`,
+      wide: true,
+      bodyHtml,
+      buttons,
+    });
   }
 
   async function runFleetSyncStatus(silent = false) {

@@ -23,14 +23,16 @@ import (
 )
 
 type Change struct {
-	Sym    string           `json:"sym"` // + ~ - ! =
-	Path   string           `json:"path"`
-	Item   *render.Item     `json:"-"`
-	Kind   string           `json:"kind"`
-	Role   string           `json:"role,omitempty"`
-	Note   string           `json:"note,omitempty"`
-	Backup bool             `json:"backup,omitempty"`
-	Lock   *model.LockEntry `json:"-"`
+	Sym        string           `json:"sym"` // + ~ - ! =
+	Path       string           `json:"path"`
+	Item       *render.Item     `json:"-"`
+	Kind       string           `json:"kind"`
+	Role       string           `json:"role,omitempty"`
+	Note       string           `json:"note,omitempty"`
+	Backup     bool             `json:"backup,omitempty"`
+	Lock       *model.LockEntry `json:"-"`
+	SourcePath string           `json:"source_path,omitempty"`
+	CanPull    bool             `json:"can_pull,omitempty"`
 }
 
 type TargetPlan struct {
@@ -44,6 +46,7 @@ type TargetPlan struct {
 	SkillshareReport    map[string]any
 	SkillshareLines     []string
 	SkillshareNeedsSync bool
+	SkippedPaths        map[string]bool
 }
 
 func (tp *TargetPlan) By(sym string) []Change {
@@ -71,7 +74,9 @@ func (tp *TargetPlan) HasWork() bool {
 }
 
 type PlanOptions struct {
-	Force bool
+	Force      bool
+	ForcePaths map[string]bool // per-path surgical force overwrite (backs up host file first)
+	SkipPaths  map[string]bool // per-path skip (leaves host & lock entry untouched while syncing other files)
 }
 
 func PlanTarget(repo *model.Repo, t *model.Target) *TargetPlan {
@@ -79,7 +84,7 @@ func PlanTarget(repo *model.Repo, t *model.Target) *TargetPlan {
 }
 
 func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) *TargetPlan {
-	tp := &TargetPlan{Target: t}
+	tp := &TargetPlan{Target: t, SkippedPaths: map[string]bool{}}
 	rend, err := render.RenderTarget(repo, t)
 	if err != nil {
 		tp.Error = err.Error()
@@ -162,9 +167,22 @@ func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) 
 			leCopy := le
 			lockEntry = &leCopy
 		}
-		sym, note, backup := diffItem(it, live, lockEntry, tp.Home, t.Adopt, opts.Force)
+		pathForce := opts.Force || opts.ForcePaths[it.Path] || opts.ForcePaths[normP]
+		pathSkip := opts.SkipPaths[it.Path] || opts.SkipPaths[normP]
+		srcPath, canPull := pullableItemSource(it)
+		if pathSkip {
+			tp.SkippedPaths[it.Path] = true
+			tp.SkippedPaths[normP] = true
+			tp.Changes = append(tp.Changes, Change{
+				Sym: "=", Path: it.Path, Item: it, Kind: it.Kind, Role: it.Role,
+				Note: "skipped", Lock: lockEntry, SourcePath: srcPath, CanPull: canPull,
+			})
+			continue
+		}
+		sym, note, backup := diffItem(it, live, lockEntry, tp.Home, t.Adopt, pathForce)
 		tp.Changes = append(tp.Changes, Change{
 			Sym: sym, Path: it.Path, Item: it, Kind: it.Kind, Role: it.Role, Note: note, Backup: backup, Lock: lockEntry,
+			SourcePath: srcPath, CanPull: canPull,
 		})
 	}
 
@@ -193,8 +211,15 @@ func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) 
 		if live.Type == "missing" {
 			continue
 		}
+		normP := collapseHome(p, tp.Home)
+		if opts.SkipPaths[p] || opts.SkipPaths[normP] {
+			tp.SkippedPaths[p] = true
+			tp.SkippedPaths[normP] = true
+			continue
+		}
+		pathForce := opts.Force || opts.ForcePaths[p] || opts.ForcePaths[normP]
 		drifted := itemDriftedFromLock(le.Kind, le, live, tp.Home)
-		if drifted && !opts.Force {
+		if drifted && !pathForce {
 			tp.Changes = append(tp.Changes, Change{
 				Sym: "!", Path: p, Kind: le.Kind, Role: le.Role,
 				Note: "retired item modified on target since last sync (run liv pull or pass --force)", Backup: false, Lock: &le,
@@ -202,7 +227,7 @@ func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) 
 			continue
 		}
 		note := "retired (was managed)"
-		if drifted && opts.Force {
+		if drifted && pathForce {
 			note = "retired (modified on target; forced removal, will back up)"
 		}
 		tp.Changes = append(tp.Changes, Change{
@@ -714,12 +739,36 @@ func updateLockForTarget(repo *model.Repo, tp *TargetPlan, commit, when string) 
 	if err != nil {
 		return err
 	}
+	prevByPath := map[string]model.LockEntry{}
+	if prev := lockAll[tp.Target.ID]; prev != nil {
+		for _, le := range prev.Items {
+			prevByPath[le.Path] = le
+			prevByPath[collapseHome(le.Path, tp.Home)] = le
+		}
+	}
 	var items []model.LockEntry
+	seen := map[string]bool{}
 	if tp.Rendered != nil {
 		for _, it := range tp.Rendered.Items {
 			if it.IsEntry() {
 				continue
 			}
+			normP := collapseHome(it.Path, tp.Home)
+			if tp.SkippedPaths[it.Path] || tp.SkippedPaths[normP] {
+				// Preserve prior lock entry so skipped files remain honestly flagged until resolved
+				if prev, ok := prevByPath[it.Path]; ok {
+					items = append(items, prev)
+					seen[prev.Path] = true
+					seen[collapseHome(prev.Path, tp.Home)] = true
+				} else if prev, ok := prevByPath[normP]; ok {
+					items = append(items, prev)
+					seen[prev.Path] = true
+					seen[collapseHome(prev.Path, tp.Home)] = true
+				}
+				continue
+			}
+			seen[it.Path] = true
+			seen[normP] = true
 			items = append(items, model.LockEntry{
 				Target:       tp.Target.ID,
 				Path:         it.Path,
@@ -732,6 +781,17 @@ func updateLockForTarget(repo *model.Repo, tp *TargetPlan, commit, when string) 
 				Role:         it.Role,
 				SubmoduleSHA: it.SubmoduleSHA,
 			})
+		}
+	}
+	// Preserve lock entries for skipped retired items as well
+	for sp := range tp.SkippedPaths {
+		if seen[sp] {
+			continue
+		}
+		if prev, ok := prevByPath[sp]; ok && !seen[prev.Path] {
+			items = append(items, prev)
+			seen[prev.Path] = true
+			seen[collapseHome(prev.Path, tp.Home)] = true
 		}
 	}
 	// Preserve existing entry-kind lock records for this target
@@ -747,6 +807,10 @@ func updateLockForTarget(repo *model.Repo, tp *TargetPlan, commit, when string) 
 		At:     when,
 		Items:  items,
 	}
+	return saveLockAll(repo.Root, lockAll)
+}
+
+func saveLockAll(repoRoot string, lockAll map[string]*model.LockTarget) error {
 	// Write deterministic flat [[entry]] format (100% compatible with provenance/lock.toml!)
 	var tids []string
 	for tid := range lockAll {
@@ -808,7 +872,7 @@ func updateLockForTarget(repo *model.Repo, tp *TargetPlan, commit, when string) 
 	}
 	doc := map[string]any{"entry": allEntries}
 	hdr := "# Written by `liv sync`: every file, skill copy and link livery installed, per target.\n"
-	lockPath := filepath.Join(repo.Root, "provenance", "lock.toml")
+	lockPath := filepath.Join(repoRoot, "provenance", "lock.toml")
 	_ = os.MkdirAll(filepath.Dir(lockPath), 0o755)
 	return os.WriteFile(lockPath, []byte(hdr+model.DumpsTOML(doc)), 0o644)
 }

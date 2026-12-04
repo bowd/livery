@@ -512,6 +512,16 @@ func (s *Server) routeTargetAPI(w http.ResponseWriter, r *http.Request, rest str
 		s.apiTargetSyncPreview(w, tid)
 	case r.Method == http.MethodPost && action == "sync":
 		s.apiTargetSync(w, r, tid)
+	case r.Method == http.MethodPost && action == "file-diff":
+		s.apiTargetFileDiff(w, r, tid)
+	case r.Method == http.MethodGet && action == "overlay-file":
+		s.apiTargetOverlayFile(w, r, tid)
+	case r.Method == http.MethodPost && action == "overlay-save":
+		s.apiTargetOverlaySave(w, r, tid)
+	case r.Method == http.MethodPost && action == "overlay-untrack-file":
+		s.apiTargetOverlayUntrackFile(w, r, tid)
+	case r.Method == http.MethodPost && action == "overlay-rm":
+		s.apiTargetOverlayRemove(w, r, tid)
 	case r.Method == http.MethodPost && action == "pull":
 		s.apiTargetPull(w, r, tid)
 	case r.Method == http.MethodPost && action == "drift":
@@ -937,7 +947,23 @@ func (s *Server) buildBundleJSON(repo *model.Repo, t *model.Target) (map[string]
 	var ovList []map[string]any
 	for _, ov := range repo.Overlays {
 		if ov.Target == t.ID {
-			ovList = append(ovList, map[string]any{"slug": ov.Slug, "path": ov.Path, "why": ov.Why, "mcp": nonNilStrings(ov.MCP), "skills": nonNilStrings(ov.Skills)})
+			var fileInfos []map[string]any
+			for _, fn := range ov.Files {
+				var sz int64
+				if st, serr := os.Stat(filepath.Join(ov.Dir, fn)); serr == nil {
+					sz = st.Size()
+				}
+				fileInfos = append(fileInfos, map[string]any{"name": fn, "bytes": sz})
+			}
+			ovList = append(ovList, map[string]any{
+				"slug":        ov.Slug,
+				"path":        ov.Path,
+				"why":         ov.Why,
+				"files":       nonNilSliceAny(fileInfos),
+				"mcp":         nonNilStrings(ov.MCP),
+				"skills":      nonNilStrings(ov.Skills),
+				"codex_trust": ov.CodexTrust,
+			})
 		}
 	}
 
@@ -1239,6 +1265,34 @@ func (s *Server) apiTargetSync(w http.ResponseWriter, r *http.Request, tid strin
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sync requires confirm: true"})
 		return
 	}
+	toStringSet := func(raw any) map[string]bool {
+		out := map[string]bool{}
+		if arr, ok := raw.([]any); ok {
+			for _, el := range arr {
+				if p := strings.TrimSpace(fmt.Sprint(el)); p != "" {
+					out[p] = true
+				}
+			}
+		}
+		return out
+	}
+	toStringList := func(raw any) []string {
+		var out []string
+		if arr, ok := raw.([]any); ok {
+			for _, el := range arr {
+				if p := strings.TrimSpace(fmt.Sprint(el)); p != "" {
+					out = append(out, p)
+				}
+			}
+		}
+		return out
+	}
+
+	pullPaths := toStringList(body["pull_paths"])
+	untrackPaths := toStringList(body["untrack_paths"])
+	forcePaths := toStringSet(body["force_paths"])
+	skipPaths := toStringSet(body["skip_paths"])
+
 	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -1249,14 +1303,51 @@ func (s *Server) apiTargetSync(w http.ResponseWriter, r *http.Request, tid strin
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	tp := fleet.PlanTarget(repo, t)
+
+	// 1. Apply surgical per-file pulls (only touches explicitly selected overlay/agent files)
+	pulled := 0
+	for _, p := range pullPaths {
+		if _, err := fleet.PullTargetFile(repo, t, p); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		pulled++
+	}
+	// 2. Apply surgical per-file untracks (removes from project.toml + lock.toml, keeps live host file)
+	untracked := 0
+	for _, p := range untrackPaths {
+		if err := fleet.UntrackOverlayFileByTargetPath(repo, t, p); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		untracked++
+	}
+	if pulled > 0 || untracked > 0 {
+		repo, err = model.LoadRepo(s.currentRepoRoot())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		t, err = repo.Target(tid)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
+	tp := fleet.PlanTargetWithOptions(repo, t, fleet.PlanOptions{
+		ForcePaths: forcePaths,
+		SkipPaths:  skipPaths,
+	})
 	if tp.Error != "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": tp.Error})
 		return
 	}
-	if err := fleet.SyncTarget(repo, tp, repo.HeadCommit()); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
+	if len(tp.By("!")) > 0 || tp.HasWork() {
+		if err := fleet.SyncTarget(repo, tp, repo.HeadCommit()); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	s.slots.InvalidatePreviewTarget(tid)
 	s.invalidateSyncCache(tid)
@@ -1266,10 +1357,167 @@ func (s *Server) apiTargetSync(w http.ResponseWriter, r *http.Request, tid strin
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"message": fmt.Sprintf("Synced %s (%d actions)", tid, len(tp.Actionable())),
-		"plan":    fleet.FormatPlan(tp),
+		"ok":        true,
+		"pulled":    pulled,
+		"untracked": untracked,
+		"skipped":   len(skipPaths),
+		"message":   fmt.Sprintf("Synced %s (%d actions)", tid, len(tp.Actionable())),
+		"plan":      fleet.FormatPlan(tp),
 	})
+}
+
+func (s *Server) apiTargetFileDiff(w http.ResponseWriter, r *http.Request, tid string) {
+	body := readJSONBody(r)
+	filePath := strings.TrimSpace(fmt.Sprint(body["path"]))
+	if filePath == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is required"})
+		return
+	}
+	repo, err := model.LoadRepo(s.currentRepoRoot())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	t, err := repo.Target(tid)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	diff, err := fleet.DiffTargetFile(repo, t, filePath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, diff)
+}
+
+func strFrom(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func (s *Server) apiTargetOverlayFile(w http.ResponseWriter, r *http.Request, tid string) {
+	slug := strings.TrimSpace(r.URL.Query().Get("slug"))
+	fname := strings.TrimSpace(r.URL.Query().Get("file"))
+	if slug == "" || fname == "" || strings.Contains(fname, "/") || strings.Contains(fname, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "slug and file are required"})
+		return
+	}
+	repo, err := model.LoadRepo(s.currentRepoRoot())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	for _, ov := range repo.Overlays {
+		if ov.Target == tid && ov.Slug == slug {
+			b, rerr := os.ReadFile(filepath.Join(ov.Dir, fname))
+			if rerr != nil {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": rerr.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"slug":    slug,
+				"file":    fname,
+				"path":    strings.TrimRight(ov.Path, "/") + "/" + fname,
+				"content": string(b),
+			})
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("overlay %s/%s not found", tid, slug)})
+}
+
+func (s *Server) apiTargetOverlaySave(w http.ResponseWriter, r *http.Request, tid string) {
+	body := readJSONBody(r)
+	slug := strings.TrimSpace(strFrom(body["slug"]))
+	if slug == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "slug is required"})
+		return
+	}
+	repoRoot := s.currentRepoRoot()
+	// Mode A: save an individual overlay file's content
+	if fname := strings.TrimSpace(strFrom(body["file"])); fname != "" {
+		content := strFrom(body["content"])
+		if err := fleet.SaveOverlayFileContent(repoRoot, tid, slug, fname, content); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		s.invalidateSyncCache(tid)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	// Mode B: create or update overlay metadata (`project.toml`)
+	fsPath := strings.TrimSpace(strFrom(body["path"]))
+	why := strings.TrimSpace(strFrom(body["why"]))
+	codexTrust := true
+	if ct, ok := body["codex_trust"].(bool); ok {
+		codexTrust = ct
+	}
+	toStrings := func(raw any) []string {
+		var out []string
+		if arr, ok := raw.([]any); ok {
+			for _, el := range arr {
+				if v := strings.TrimSpace(fmt.Sprint(el)); v != "" {
+					out = append(out, v)
+				}
+			}
+		}
+		return out
+	}
+	var existingFiles []string
+	if _, hasFiles := body["files"]; hasFiles {
+		existingFiles = toStrings(body["files"])
+	} else if repo, err := model.LoadRepo(repoRoot); err == nil {
+		for _, ov := range repo.Overlays {
+			if ov.Target == tid && ov.Slug == slug {
+				existingFiles = ov.Files
+				break
+			}
+		}
+	}
+	if err := fleet.SaveOverlaySpec(repoRoot, tid, slug, fsPath, why, codexTrust, toStrings(body["mcp"]), toStrings(body["skills"]), existingFiles); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.invalidateSyncCache(tid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiTargetOverlayUntrackFile(w http.ResponseWriter, r *http.Request, tid string) {
+	body := readJSONBody(r)
+	slug := strings.TrimSpace(strFrom(body["slug"]))
+	fname := strings.TrimSpace(strFrom(body["file"]))
+	if slug == "" || fname == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "slug and file are required"})
+		return
+	}
+	if err := fleet.UntrackOverlayFile(s.currentRepoRoot(), tid, slug, fname); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.invalidateSyncCache(tid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiTargetOverlayRemove(w http.ResponseWriter, r *http.Request, tid string) {
+	body := readJSONBody(r)
+	if conf, _ := body["confirm"].(bool); !conf {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "confirm: true is required"})
+		return
+	}
+	slug := strings.TrimSpace(strFrom(body["slug"]))
+	if slug == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "slug is required"})
+		return
+	}
+	if err := fleet.RemoveOverlay(s.currentRepoRoot(), tid, slug); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.invalidateSyncCache(tid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) apiTargetPull(w http.ResponseWriter, r *http.Request, tid string) {
