@@ -1204,12 +1204,14 @@
     ];
 
     const hasSources = (state.data.sources || []).length > 0;
+    const hasUnmaterializedBuiltin = (ss.hooks || []).some((h) => h.source === "builtin");
     const headerBar = `
       <div class="catalog-bar">
         <div class="seg-control">
           ${subs.map(([id, lbl]) => `<button class="seg-opt ${state.catalogSub === id ? "active" : ""}" data-csub="${id}">${esc(lbl)}</button>`).join("")}
         </div>
         <div class="row" style="gap:8px">
+          ${state.catalogSub === "skillshare" && hasUnmaterializedBuiltin ? `<button class="btn btn-sm" id="cat-install-builtin" title="Add Livery's built-in livery-identity hook to catalog/skillshare/config.yaml">+ Add livery-identity hook</button>` : ""}
           ${hasSources ? `<button class="btn btn-sm" id="cat-sync-sources" ${state.sourcesSyncing ? "disabled" : ""}>${state.sourcesSyncing ? "Syncing…" : "Sync sources"}</button><button class="btn btn-sm" id="cat-promote">Promote…</button>` : ""}
           <span class="xs subtle">
             ${state.catalogSub === "skillshare"
@@ -1269,6 +1271,15 @@
     if (toM) toM.onclick = () => goFleet("matrix");
     const rel = root.querySelector("#cat-reload-ss");
     if (rel) rel.onclick = () => { ensureCatalogSkillshare(true); refreshState(true); };
+    const addBuiltin = root.querySelector("#cat-install-builtin");
+    if (addBuiltin) addBuiltin.onclick = async () => {
+      try {
+        await apiPost("/api/catalog/install-builtin-hooks", {});
+        toast("Added livery-identity hook to Skillshare Catalog", "ok");
+        await refreshState(true);
+        ensureCatalogSkillshare(true);
+      } catch (err) { toast(err.message, "err"); }
+    };
     const syncSrc = root.querySelector("#cat-sync-sources");
     if (syncSrc) syncSrc.onclick = () => syncUpstreamSources();
     const prom = root.querySelector("#cat-promote");
@@ -2116,6 +2127,7 @@
           toast(body.error || "Update failed", "err");
           return;
         }
+        if (body.catalog_updated) delete state.ssSlotMeta["catalog"];
         state.bundles = {};
         await refreshState(true);
       };
@@ -2128,6 +2140,7 @@
         const enableAll = b.dataset.mxRowNext === "1";
         try {
           const res = await apiPost("/api/matrix/row", { category, item, enable_all: enableAll });
+          if (res.catalog_updated) delete state.ssSlotMeta["catalog"];
           state.bundles = {};
           const skipMsg = (res.skipped_profiles || []).length ? ` (${res.skipped_profiles.length} inherited via profile kept)` : "";
           toast(`${enableAll ? "Enabled" : "Cleared"} ${item} across ${(res.updated || []).length} env(s)${skipMsg}`, "ok");
@@ -2230,7 +2243,8 @@
         launchers: patch.launchers !== undefined ? patch.launchers : [...directSets.launchers],
       };
       try {
-        await apiPost("/api/profile-bundles/save", next);
+        const res = await apiPost("/api/profile-bundles/save", next);
+        if (res.catalog_updated) delete state.ssSlotMeta["catalog"];
         state.bundles = {};
         await refreshState(true);
       } catch (err) {

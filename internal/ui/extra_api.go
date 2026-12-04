@@ -33,6 +33,9 @@ func (s *Server) handleExtraAPI(w http.ResponseWriter, r *http.Request) bool {
 	case r.Method == http.MethodGet && p == "/api/catalog":
 		s.apiCatalogGet(w)
 		return true
+	case r.Method == http.MethodPost && p == "/api/catalog/install-builtin-hooks":
+		s.apiCatalogInstallBuiltinHooks(w)
+		return true
 	case r.Method == http.MethodGet && p == "/api/sources":
 		s.apiSourcesList(w)
 		return true
@@ -149,13 +152,17 @@ func (s *Server) apiMatrixCell(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	catalogUpdated := false
 	if in.Category == "hooks" && in.Item == skillshare.BuiltinIdentityHookName && in.Enabled {
-		_, _ = skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot())
+		if added, _ := skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot()); added {
+			catalogUpdated = true
+			s.slots.InvalidateCatalog()
+		}
 	}
 	s.slots.InvalidatePreviewTarget(in.Env)
 	s.invalidateSyncCache(in.Env)
 	s.scheduleSlotSyncCheck("env/" + in.Env)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "catalog_updated": catalogUpdated})
 }
 
 func (s *Server) apiMatrixRow(w http.ResponseWriter, r *http.Request) {
@@ -174,8 +181,12 @@ func (s *Server) apiMatrixRow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	catalogUpdated := false
 	if in.Category == "hooks" && in.Item == skillshare.BuiltinIdentityHookName && in.EnableAll {
-		_, _ = skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot())
+		if added, _ := skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot()); added {
+			catalogUpdated = true
+			s.slots.InvalidateCatalog()
+		}
 	}
 	s.slots.InvalidatePreviewEnvs()
 	s.invalidateSyncCache("")
@@ -183,6 +194,7 @@ func (s *Server) apiMatrixRow(w http.ResponseWriter, r *http.Request) {
 		"ok":               true,
 		"updated":          nonNilStrings(updated),
 		"skipped_profiles": nonNilStrings(skipped),
+		"catalog_updated":  catalogUpdated,
 	})
 }
 
@@ -262,15 +274,33 @@ func (s *Server) apiProfileBundleSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	catalogUpdated := false
 	for _, h := range in.Hooks {
 		if h == skillshare.BuiltinIdentityHookName {
-			_, _ = skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot())
+			if added, _ := skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot()); added {
+				catalogUpdated = true
+				s.slots.InvalidateCatalog()
+			}
 			break
 		}
 	}
 	s.slots.InvalidatePreviewEnvs()
 	s.invalidateSyncCache("")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": in.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": in.ID, "catalog_updated": catalogUpdated})
+}
+
+func (s *Server) apiCatalogInstallBuiltinHooks(w http.ResponseWriter) {
+	added, err := skillshare.EnsureCatalogIdentityHook(s.currentRepoRoot())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if added {
+		s.slots.InvalidateCatalog()
+		s.slots.InvalidatePreviewEnvs()
+		s.invalidateSyncCache("")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "added": added})
 }
 
 func (s *Server) apiProfileBundleDelete(w http.ResponseWriter, r *http.Request) {

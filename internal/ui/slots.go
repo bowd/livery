@@ -179,6 +179,14 @@ func (m *SlotManager) InvalidateTarget(targetID string) {
 	m.stopLocked("env/" + targetID)
 }
 
+// InvalidateCatalog stops the embedded Catalog Skillshare UI slot so the next open
+// reloads catalog/skillshare/config.yaml and re-syncs the isolated sandbox.
+func (m *SlotManager) InvalidateCatalog() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopLocked("catalog")
+}
+
 // InvalidatePreviewTarget stops only read-only compiled preview slots for targetID,
 // leaving live local or SSH-tunneled Skillshare sessions warm and intact.
 func (m *SlotManager) InvalidatePreviewTarget(targetID string) {
