@@ -389,3 +389,50 @@ func TestRemoteSpeculativeScriptValidShellAndPython(t *testing.T) {
 		t.Fatalf("unexpected isSemverComm behavior")
 	}
 }
+
+func TestAgentProcCacheRoundTripAndInvalidate(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	saveAgentProcCache(map[string]machineProcProbe{
+		"box-a": {
+			Bins: map[string]binMeta{
+				"claude": {Path: "/home/dev/.local/bin/claude", Version: "2.1.336", Mtime: 1000},
+			},
+			Procs: map[int]procMeta{
+				42: {Exe: "/home/dev/.local/share/claude/versions/2.1.336", Start: 900, SessionID: "secret-sess"},
+				99: {Exe: "/home/dev/.local/share/claude/versions/2.1.333", Start: 800},
+			},
+		},
+	})
+
+	loaded := loadAgentProcCache()
+	entry, ok := loaded.Machines["box-a"]
+	if !ok || entry.ProbedAt == 0 || entry.Probe.Bins["claude"].Version != "2.1.336" {
+		t.Fatalf("unexpected loaded cache entry: %+v", entry)
+	}
+	if entry.Probe.Procs[42].SessionID != "" {
+		t.Fatalf("expected volatile SessionID stripped from proc cache, got %q", entry.Probe.Procs[42].SessionID)
+	}
+
+	InvalidateAgentProcPID("box-a", 99)
+	loaded2 := loadAgentProcCache()
+	if loaded2.Machines["box-a"].ProbedAt != 0 {
+		t.Fatalf("expected ProbedAt=0 after invalidate, got %d", loaded2.Machines["box-a"].ProbedAt)
+	}
+	if _, exists := loaded2.Machines["box-a"].Probe.Procs[99]; exists {
+		t.Fatalf("expected pid 99 deleted after invalidate")
+	}
+	if _, exists := loaded2.Machines["box-a"].Probe.Procs[42]; !exists {
+		t.Fatalf("expected sibling pid 42 preserved after invalidate")
+	}
+
+	unlock := TryAcquireAgentRefreshLock()
+	if unlock == nil {
+		t.Fatalf("expected to acquire refresh lock")
+	}
+	if second := TryAcquireAgentRefreshLock(); second != nil {
+		second()
+		t.Fatalf("expected second non-blocking lock acquisition to fail while held")
+	}
+	unlock()
+}

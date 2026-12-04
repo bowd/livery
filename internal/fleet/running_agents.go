@@ -773,44 +773,53 @@ func CheckRunningAgents(ctx context.Context, latest map[string]string) []Running
 }
 
 // CheckRunningAgentsWithOptions inspects live Herdr terminals with configurable depth.
-// Overlaps a single `hc connect` `terminal.list` RPC call with speculative per-machine
-// probes for previously active machines, falling back to exact-PID probing only for any
-// newly active machine, unprobed harness, or unmatched PID.
+// Uses `hc connect` `events.subscribe` (~21ms from herdr-core's live push-synced snapshot).
+// When UseProbeCache is enabled (default `liv agent ls`), serves per-machine binary/PID
+// staleness immediately from `~/.cache/livery/agent-proc-cache.json` (~30ms total) and
+// triggers OnStaleCache for async revalidation whenever cached data ages past CacheRefreshTTL
+// or a newly spawned PID appears. Otherwise overlaps `events.subscribe` with speculative
+// parallel per-machine `/proc` probes and saves fresh results back to the cache.
 func CheckRunningAgentsWithOptions(ctx context.Context, latest map[string]string, opts CheckAgentsOptions) []RunningAgent {
 	hcBin := findHCBinary()
 	if hcBin == "" {
 		return nil
 	}
 
-	// Launch speculative per-machine probes at T=0 in parallel with `terminal.list`
-	hints := loadAgentProbeHints()
 	type specJob struct {
 		cancel context.CancelFunc
 		done   chan machineProcProbe
 		harns  map[string]bool
 	}
-	specJobs := make(map[string]*specJob, len(hints))
-	for m, hs := range hints {
-		sctx, scancel := context.WithCancel(ctx)
-		ch := make(chan machineProcProbe, 1)
-		hset := make(map[string]bool, len(hs))
-		for _, h := range hs {
-			hset[h] = true
-		}
-		specJobs[m] = &specJob{cancel: scancel, done: ch, harns: hset}
-		go func(mach string, probeHarns []string, pctx context.Context, outCh chan<- machineProcProbe) {
-			if mach == "" {
-				outCh <- probeLocalSpeculative(pctx, probeHarns, opts.IncludeResumeInfo)
-			} else {
-				outCh <- probeRemoteSpeculative(pctx, hcBin, mach, probeHarns, opts.IncludeResumeInfo)
+	var hints map[string][]string
+	var specJobs map[string]*specJob
+	useCache := opts.UseProbeCache && !opts.IncludeResumeInfo
+
+	if !useCache {
+		// Launch speculative per-machine probes at T=0 in parallel with `events.subscribe`
+		hints = loadAgentProbeHints()
+		specJobs = make(map[string]*specJob, len(hints))
+		for m, hs := range hints {
+			sctx, scancel := context.WithCancel(ctx)
+			ch := make(chan machineProcProbe, 1)
+			hset := make(map[string]bool, len(hs))
+			for _, h := range hs {
+				hset[h] = true
 			}
-		}(m, hs, sctx, ch)
-	}
-	defer func() {
-		for _, j := range specJobs {
-			j.cancel()
+			specJobs[m] = &specJob{cancel: scancel, done: ch, harns: hset}
+			go func(mach string, probeHarns []string, pctx context.Context, outCh chan<- machineProcProbe) {
+				if mach == "" {
+					outCh <- probeLocalSpeculative(pctx, probeHarns, opts.IncludeResumeInfo)
+				} else {
+					outCh <- probeRemoteSpeculative(pctx, hcBin, mach, probeHarns, opts.IncludeResumeInfo)
+				}
+			}(m, hs, sctx, ch)
 		}
-	}()
+		defer func() {
+			for _, j := range specJobs {
+				j.cancel()
+			}
+		}()
+	}
 
 	terms, err := hcListTerminalsFull(ctx, hcBin)
 	if err != nil {
@@ -854,61 +863,125 @@ func CheckRunningAgentsWithOptions(ctx context.Context, latest map[string]string
 		return nil
 	}
 
-	// Cancel speculative probes for any hinted machine that has no live agents right now
-	for m, j := range specJobs {
-		if len(pidsByMachine[m]) == 0 {
-			j.cancel()
-		}
-	}
-
 	probes := map[string]machineProcProbe{}
-	var probeMu sync.Mutex
-	var pwg sync.WaitGroup
-	for m, pids := range pidsByMachine {
-		pwg.Add(1)
-		go func(mach string, ps []int, hs []string) {
-			defer pwg.Done()
-			pr := machineProcProbe{Bins: map[string]binMeta{}, Procs: map[int]procMeta{}}
-			normHs := normalizeProbeHarnesses(hs)
-			var missingPIDs []int
-			var missingHarns []string
-			if job, ok := specJobs[mach]; ok {
-				pr = <-job.done
-				for _, p := range ps {
+	if useCache {
+		cache := loadAgentProcCache()
+		now := time.Now().Unix()
+		ttlS := int64(15)
+		if opts.CacheRefreshTTL > 0 {
+			ttlS = int64(opts.CacheRefreshTTL.Seconds())
+		}
+		var uncachedMachines []string
+		needsBgRefresh := false
+		for m, pids := range pidsByMachine {
+			entry, ok := cache.Machines[m]
+			if !ok || len(entry.Probe.Bins) == 0 {
+				uncachedMachines = append(uncachedMachines, m)
+				continue
+			}
+			probes[m] = entry.Probe
+			if now-entry.ProbedAt > ttlS {
+				needsBgRefresh = true
+			}
+			if !needsBgRefresh {
+				for _, p := range pids {
 					if p > 0 {
-						if _, found := pr.Procs[p]; !found {
-							missingPIDs = append(missingPIDs, p)
+						if _, found := entry.Probe.Procs[p]; !found {
+							needsBgRefresh = true
+							break
 						}
 					}
 				}
-				for _, h := range normHs {
-					if !job.harns[h] {
-						missingHarns = append(missingHarns, h)
+			}
+			if !needsBgRefresh {
+				for _, h := range normalizeProbeHarnesses(harnessesByMachine[m]) {
+					if _, found := entry.Probe.Bins[h]; !found {
+						needsBgRefresh = true
+						break
 					}
 				}
-			} else {
-				missingPIDs = ps
-				missingHarns = normHs
 			}
-			if len(missingPIDs) > 0 || len(missingHarns) > 0 {
-				fbHarns := missingHarns
-				if len(fbHarns) == 0 {
-					if len(pr.Bins) == 0 {
-						fbHarns = normHs
-					} else {
-						fbHarns = []string{} // skip re-probing binaries already resolved
+		}
+		// Cold start for any machine with zero cached entries: probe live once and save
+		if len(uncachedMachines) > 0 {
+			fresh := map[string]machineProcProbe{}
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			for _, m := range uncachedMachines {
+				wg.Add(1)
+				go func(mach string) {
+					defer wg.Done()
+					pr := probeMachineProcs(ctx, hcBin, mach, pidsByMachine[mach], harnessesByMachine[mach], false)
+					mu.Lock()
+					probes[mach] = pr
+					fresh[mach] = pr
+					mu.Unlock()
+				}(m)
+			}
+			wg.Wait()
+			saveAgentProcCache(fresh)
+			saveAgentProbeHints(loadAgentProbeHints(), harnessesByMachine)
+		}
+		if needsBgRefresh && opts.OnStaleCache != nil {
+			opts.OnStaleCache()
+		}
+	} else {
+		// Cancel speculative probes for any hinted machine that has no live agents right now
+		for m, j := range specJobs {
+			if len(pidsByMachine[m]) == 0 {
+				j.cancel()
+			}
+		}
+
+		var probeMu sync.Mutex
+		var pwg sync.WaitGroup
+		for m, pids := range pidsByMachine {
+			pwg.Add(1)
+			go func(mach string, ps []int, hs []string) {
+				defer pwg.Done()
+				pr := machineProcProbe{Bins: map[string]binMeta{}, Procs: map[int]procMeta{}}
+				normHs := normalizeProbeHarnesses(hs)
+				var missingPIDs []int
+				var missingHarns []string
+				if job, ok := specJobs[mach]; ok {
+					pr = <-job.done
+					for _, p := range ps {
+						if p > 0 {
+							if _, found := pr.Procs[p]; !found {
+								missingPIDs = append(missingPIDs, p)
+							}
+						}
 					}
+					for _, h := range normHs {
+						if !job.harns[h] {
+							missingHarns = append(missingHarns, h)
+						}
+					}
+				} else {
+					missingPIDs = ps
+					missingHarns = normHs
 				}
-				fb := probeMachineProcs(ctx, hcBin, mach, missingPIDs, fbHarns, opts.IncludeResumeInfo)
-				mergeMachineProbe(&pr, fb)
-			}
-			probeMu.Lock()
-			probes[mach] = pr
-			probeMu.Unlock()
-		}(m, pids, harnessesByMachine[m])
+				if len(missingPIDs) > 0 || len(missingHarns) > 0 {
+					fbHarns := missingHarns
+					if len(fbHarns) == 0 {
+						if len(pr.Bins) == 0 {
+							fbHarns = normHs
+						} else {
+							fbHarns = []string{} // skip re-probing binaries already resolved
+						}
+					}
+					fb := probeMachineProcs(ctx, hcBin, mach, missingPIDs, fbHarns, opts.IncludeResumeInfo)
+					mergeMachineProbe(&pr, fb)
+				}
+				probeMu.Lock()
+				probes[mach] = pr
+				probeMu.Unlock()
+			}(m, pids, harnessesByMachine[m])
+		}
+		pwg.Wait()
+		saveAgentProbeHints(hints, harnessesByMachine)
+		saveAgentProcCache(probes)
 	}
-	pwg.Wait()
-	saveAgentProbeHints(hints, harnessesByMachine)
 
 	scheduled := LoadScheduledRestarts()
 	var agents []RunningAgent
@@ -1289,6 +1362,7 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 		sr.Status = "done"
 		sr.Message = fmt.Sprintf("restarted on updated %s (resumed %s)", harness, resumeTag)
 		_ = UpsertScheduledRestart(sr)
+		InvalidateAgentProcPID(machine, oldPID)
 		return sr, nil
 	}
 
@@ -1308,6 +1382,7 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 		sr.Message = fmt.Sprintf("restarted in new tab on updated %s (resumed %s)", harness, resumeTag)
 	}
 	_ = UpsertScheduledRestart(sr)
+	InvalidateAgentProcPID(machine, oldPID)
 	return sr, nil
 }
 

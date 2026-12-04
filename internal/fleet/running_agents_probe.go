@@ -25,12 +25,22 @@ type CheckAgentsOptions struct {
 	// (needed for `liv agent restart`, `liv update harnesses --check`, and `--json`).
 	// When false, skips env/FD scanning so `liv agent ls` runs much faster.
 	IncludeResumeInfo bool
+	// UseProbeCache allows serving per-machine binary/PID staleness from the local
+	// probe cache while keeping live terminal state from `hc connect` `events.subscribe` (~21ms).
+	// When any active machine has no cached entry at all (cold start), falls back to live probing.
+	UseProbeCache bool
+	// CacheRefreshTTL controls when a cached probe triggers OnStaleCache for async revalidation.
+	CacheRefreshTTL time.Duration
+	// OnStaleCache is invoked (at most once) when UseProbeCache served cached data that is
+	// older than CacheRefreshTTL or missed a newly started PID, so the caller can kick off
+	// a non-blocking background refresh.
+	OnStaleCache func()
 }
 
-// hcListTerminalsFull fetches all terminals with full metadata (including foreground PID,
-// argv, status, labels, title) in a single `hc connect` JSON-RPC call instead of running
-// `hc ls --json` plus N separate `hc get` subprocesses.
-func hcListTerminalsFull(ctx context.Context, hcBin string) ([]*hcGetOut, error) {
+// hcConnectFetchTerminals fetches terminals over a single `hc connect` JSON-RPC session
+// using the requested method ("events.subscribe" for the ~21ms in-memory snapshot, or
+// "terminal.list" for a synchronous RPC poll).
+func hcConnectFetchTerminals(ctx context.Context, hcBin, method string) ([]*hcGetOut, error) {
 	rpcCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -52,8 +62,11 @@ func hcListTerminalsFull(ctx context.Context, hcBin string) ([]*hcGetOut, error)
 		_ = cmd.Wait()
 	}()
 
-	payload := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"client\":{\"name\":\"livery\",\"version\":\"0.1\"}}}\n" +
-		"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"terminal.list\",\"params\":{}}\n"
+	payload := fmt.Sprintf(
+		"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"client\":{\"name\":\"livery\",\"version\":\"0.1\"}}}\n"+
+			"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":%q,\"params\":{}}\n",
+		method,
+	)
 	if _, err := io.WriteString(stdin, payload); err != nil {
 		return nil, err
 	}
@@ -75,7 +88,7 @@ func hcListTerminalsFull(ctx context.Context, hcBin string) ([]*hcGetOut, error)
 			continue
 		}
 		if env.Error != nil {
-			return nil, fmt.Errorf("hc terminal.list rpc error %d: %s", env.Error.Code, env.Error.Message)
+			return nil, fmt.Errorf("hc %s rpc error %d: %s", method, env.Error.Code, env.Error.Message)
 		}
 		var listRes struct {
 			Terminals []*hcGetOut `json:"terminals"`
@@ -85,6 +98,16 @@ func hcListTerminalsFull(ctx context.Context, hcBin string) ([]*hcGetOut, error)
 		}
 		return listRes.Terminals, nil
 	}
+}
+
+// hcListTerminalsFull fetches all terminals with full metadata (including foreground PID,
+// argv, status, labels, title). Uses `events.subscribe` first (~21ms from herdr-core's
+// live push-synced in-memory snapshot), falling back to `terminal.list` on older hc.
+func hcListTerminalsFull(ctx context.Context, hcBin string) ([]*hcGetOut, error) {
+	if terms, err := hcConnectFetchTerminals(ctx, hcBin, "events.subscribe"); err == nil {
+		return terms, nil
+	}
+	return hcConnectFetchTerminals(ctx, hcBin, "terminal.list")
 }
 
 // hcListTerminalsFallback is used if `hc connect` is unavailable on an older hc binary.

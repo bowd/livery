@@ -1211,6 +1211,9 @@ Commands:
 		defer cancel()
 		agents := fleet.CheckRunningAgentsWithOptions(ctx, nil, fleet.CheckAgentsOptions{
 			IncludeResumeInfo: *jsonOut,
+			UseProbeCache:     !*staleOnly && !*jsonOut,
+			CacheRefreshTTL:   15 * time.Second,
+			OnStaleCache:      fleet.SpawnDetachedAgentRefresh,
 		})
 		if *jsonOut {
 			if *staleOnly {
@@ -1257,6 +1260,20 @@ Commands:
 		if stale > 0 {
 			fmt.Println("Run `liv agent restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
 		}
+		return 0
+
+	case "_refresh":
+		unlock := fleet.TryAcquireAgentRefreshLock()
+		if unlock == nil {
+			return 0
+		}
+		defer unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = fleet.CheckRunningAgentsWithOptions(ctx, nil, fleet.CheckAgentsOptions{
+			IncludeResumeInfo: false,
+			UseProbeCache:     false,
+		})
 		return 0
 
 	case "restart":

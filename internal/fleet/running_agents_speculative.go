@@ -18,6 +18,162 @@ import (
 	"time"
 )
 
+type cachedMachineProbe struct {
+	ProbedAt int64            `json:"probed_at"`
+	Probe    machineProcProbe `json:"probe"`
+}
+
+type agentProcCache struct {
+	Machines map[string]cachedMachineProbe `json:"machines"`
+}
+
+func agentProcCachePath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
+		return filepath.Join(xdg, "livery", "agent-proc-cache.json")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".cache", "livery", "agent-proc-cache.json")
+}
+
+func agentRefreshLockPath() string {
+	return filepath.Join(filepath.Dir(agentProcCachePath()), "agent-proc-refresh.lock")
+}
+
+func loadAgentProcCache() agentProcCache {
+	out := agentProcCache{Machines: map[string]cachedMachineProbe{}}
+	b, err := os.ReadFile(agentProcCachePath())
+	if err != nil {
+		return out
+	}
+	var doc agentProcCache
+	if err := json.Unmarshal(b, &doc); err != nil || doc.Machines == nil {
+		return out
+	}
+	return doc
+}
+
+func saveAgentProcCache(probes map[string]machineProcProbe) {
+	if len(probes) == 0 {
+		return
+	}
+	now := time.Now().Unix()
+	doc := loadAgentProcCache()
+	for m, pr := range probes {
+		if len(pr.Bins) == 0 && len(pr.Procs) == 0 {
+			continue
+		}
+		// Keep cached snapshot compact (omit volatile resume-only fields)
+		cleanProcs := make(map[int]procMeta, len(pr.Procs))
+		for pid, pm := range pr.Procs {
+			cleanProcs[pid] = procMeta{
+				RealPID: pm.RealPID,
+				Exe:     pm.Exe,
+				AgeS:    pm.AgeS,
+				Start:   pm.Start,
+			}
+		}
+		doc.Machines[m] = cachedMachineProbe{
+			ProbedAt: now,
+			Probe: machineProcProbe{
+				Bins:  pr.Bins,
+				Procs: cleanProcs,
+			},
+		}
+	}
+	// Prune stale machine entries older than 24h
+	for m, entry := range doc.Machines {
+		if now-entry.ProbedAt > 86400 {
+			delete(doc.Machines, m)
+		}
+	}
+	writeAgentProcCacheDoc(doc)
+}
+
+func writeAgentProcCacheDoc(doc agentProcCache) {
+	p := agentProcCachePath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return
+	}
+	b = append(b, '\n')
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".agent-proc-*.json")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	_ = os.Rename(tmpName, p)
+}
+
+// InvalidateAgentProcPID removes a restarted PID from the probe cache and marks its
+// machine for background revalidation on the next `liv agent ls` without forcing a cold miss.
+func InvalidateAgentProcPID(machine string, pid int) {
+	doc := loadAgentProcCache()
+	entry, ok := doc.Machines[machine]
+	if !ok {
+		return
+	}
+	if pid > 0 {
+		delete(entry.Probe.Procs, pid)
+	}
+	entry.ProbedAt = 0
+	doc.Machines[machine] = entry
+	writeAgentProcCacheDoc(doc)
+}
+
+// TryAcquireAgentRefreshLock takes a non-blocking exclusive flock on the refresh lock file.
+// Returns an unlock function if acquired, or nil if another refresh is already running.
+func TryAcquireAgentRefreshLock() func() {
+	lp := agentRefreshLockPath()
+	if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
+		return nil
+	}
+	f, err := os.OpenFile(lp, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil
+	}
+	// Update mtime so concurrent CLI invocations skip redundant forks
+	_ = os.Chtimes(lp, time.Now(), time.Now())
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}
+}
+
+// SpawnDetachedAgentRefresh launches a silent background `liv agent _refresh` process
+// to revalidate per-machine binary/PID staleness without blocking the CLI.
+func SpawnDetachedAgentRefresh() {
+	lp := agentRefreshLockPath()
+	if st, err := os.Stat(lp); err == nil && time.Since(st.ModTime()) < 5*time.Second {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return
+	}
+	cmd := exec.Command(exe, "agent", "_refresh")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	_ = cmd.Process.Release()
+}
+
 var semverCommRe = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 func isSemverComm(s string) bool {
