@@ -150,28 +150,71 @@ case "$ARCH" in
   arm64) RUST_ARCH="aarch64" ;;
 esac
 case "$OS" in
-  linux) ASSET="codex-${RUST_ARCH}-unknown-linux-musl.tar.gz" ;;
-  darwin) ASSET="codex-${RUST_ARCH}-apple-darwin.tar.gz" ;;
+  linux) TARGET="${RUST_ARCH}-unknown-linux-musl" ;;
+  darwin) TARGET="${RUST_ARCH}-apple-darwin" ;;
   *) echo "unsupported OS for codex: $OS" >&2; exit 1 ;;
 esac
 LATEST=$(curl -fsSI "https://github.com/openai/codex/releases/latest" | grep -i '^location:' | sed 's/.*tag\/\([^[:space:]]*\).*/\1/' | tr -d '\r')
 [ -n "$LATEST" ] || { echo "could not resolve latest openai/codex release tag" >&2; exit 1; }
-URL="https://github.com/openai/codex/releases/download/${LATEST}/${ASSET}"
-echo "[livery] Downloading Codex CLI (${LATEST}, ${ASSET})..." >&2
+VER=${LATEST#rust-v}
+VER=${VER#v}
+PKG_ASSET="codex-package-${TARGET}.tar.gz"
+PKG_URL="https://github.com/openai/codex/releases/download/${LATEST}/${PKG_ASSET}"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-fetch_file "$URL" "$TMP/$ASSET"
-mkdir -p "$TMP/ex" "$INSTALL_DIR"
-tar -xzf "$TMP/$ASSET" -C "$TMP/ex"
-EX_BIN=$(find "$TMP/ex" -maxdepth 2 -type f | head -n 1)
-[ -n "$EX_BIN" ] || { echo "codex archive contained no binary" >&2; exit 1; }
-STAGE="$INSTALL_DIR/.codex.tmp.$$"
-cp "$EX_BIN" "$STAGE"
-chmod 755 "$STAGE"
-if [ "$OS" = "darwin" ]; then
-  xattr -d com.apple.quarantine "$STAGE" 2>/dev/null || true
+mkdir -p "$INSTALL_DIR"
+echo "[livery] Downloading Codex standalone package (${LATEST}, ${PKG_ASSET})..." >&2
+if fetch_file "$PKG_URL" "$TMP/$PKG_ASSET" 2>/dev/null; then
+  REL_ROOT="$HOME/.codex/packages/standalone/releases"
+  REL_DIR="$REL_ROOT/${VER}-${TARGET}"
+  STAGE_DIR="$REL_ROOT/.stage-${VER}-${TARGET}.$$"
+  OLD_DIR="$REL_ROOT/.old-${VER}-${TARGET}.$$"
+  mkdir -p "$STAGE_DIR"
+  tar -xzf "$TMP/$PKG_ASSET" -C "$STAGE_DIR"
+  [ -x "$STAGE_DIR/bin/codex" ] || { echo "codex-package archive missing bin/codex" >&2; exit 1; }
+  ln -snf "bin/codex" "$STAGE_DIR/codex"
+  if [ "$OS" = "darwin" ]; then
+    xattr -dr com.apple.quarantine "$STAGE_DIR" 2>/dev/null || true
+  fi
+  if [ -e "$REL_DIR" ]; then
+    mv "$REL_DIR" "$OLD_DIR"
+  fi
+  mv "$STAGE_DIR" "$REL_DIR"
+  rm -rf "$OLD_DIR"
+  CUR_LINK="$HOME/.codex/packages/standalone/current"
+  TMP_CUR="$HOME/.codex/packages/standalone/.current.$$"
+  ln -snf "$REL_DIR" "$TMP_CUR"
+  mv -Tf "$TMP_CUR" "$CUR_LINK" 2>/dev/null || { rm -f "$CUR_LINK"; mv "$TMP_CUR" "$CUR_LINK"; }
+  for b in "$CUR_LINK"/bin/*; do
+    [ -f "$b" ] && [ -x "$b" ] || continue
+    bn=$(basename "$b")
+    TMP_L="$INSTALL_DIR/.${bn}.tmp.$$"
+    ln -snf "$CUR_LINK/bin/$bn" "$TMP_L"
+    mv -f "$TMP_L" "$INSTALL_DIR/$bn"
+  done
+  # Keep current release + 1 previous release to avoid unbounded disk growth
+  ls -1dt "$REL_ROOT"/* 2>/dev/null | grep -v '/\.stage-' | grep -v '/\.old-' | tail -n +3 | while IFS= read -r old; do
+    if [ -n "$old" ] && [ "$old" != "$REL_DIR" ]; then
+      rm -rf "$old"
+    fi
+  done || true
+else
+  ASSET="codex-${TARGET}.tar.gz"
+  URL="https://github.com/openai/codex/releases/download/${LATEST}/${ASSET}"
+  echo "[livery] Fallback: downloading Codex binary (${LATEST}, ${ASSET})..." >&2
+  fetch_file "$URL" "$TMP/$ASSET"
+  mkdir -p "$TMP/ex"
+  tar -xzf "$TMP/$ASSET" -C "$TMP/ex"
+  EX_BIN=$(find "$TMP/ex" -maxdepth 2 -type f | head -n 1)
+  [ -n "$EX_BIN" ] || { echo "codex archive contained no binary" >&2; exit 1; }
+  STAGE="$INSTALL_DIR/.codex.tmp.$$"
+  cp "$EX_BIN" "$STAGE"
+  chmod 755 "$STAGE"
+  if [ "$OS" = "darwin" ]; then
+    xattr -d com.apple.quarantine "$STAGE" 2>/dev/null || true
+  fi
+  mv -f "$STAGE" "$INSTALL_DIR/codex"
 fi
-mv -f "$STAGE" "$INSTALL_DIR/codex"
 FINAL_BIN="$INSTALL_DIR/codex"
 `
 	case "opencode":

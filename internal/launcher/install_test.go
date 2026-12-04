@@ -3,6 +3,7 @@ package launcher
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +20,14 @@ func TestHarnessInstallerPresentAndShimSkip(t *testing.T) {
 		sc, err := HarnessInstallScript(h, "~/.local/bin", false)
 		if err != nil || !strings.Contains(sc, "STATUS=installed") {
 			t.Fatalf("HarnessInstallScript(%q) err=%v", h, err)
+		}
+		cmd := exec.Command("sh", "-n")
+		cmd.Stdin = strings.NewReader(sc)
+		if out, serr := cmd.CombinedOutput(); serr != nil {
+			t.Fatalf("HarnessInstallScript(%q) failed sh -n: %v\n%s", h, serr, out)
+		}
+		if h == "codex" && (!strings.Contains(sc, "codex-package-") || !strings.Contains(sc, "standalone/current")) {
+			t.Fatalf("expected codex installer to use full codex-package standalone bundle")
 		}
 	}
 
