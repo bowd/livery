@@ -128,7 +128,7 @@ func parseUnifiedDiff(raw string) map[string]*gitFileChange {
 }
 
 func (s *Server) recentGitCommits(n int) []gitCommitInfo {
-	out, err := exec.Command("git", "-C", s.repoRoot, "log", fmt.Sprintf("-n%d", n), "--format=%h\t%cr\t%s").Output()
+	out, err := exec.Command("git", "-C", s.currentRepoRoot(), "log", fmt.Sprintf("-n%d", n), "--format=%h\t%cr\t%s").Output()
 	if err != nil {
 		return []gitCommitInfo{}
 	}
@@ -150,7 +150,7 @@ func (s *Server) recentGitCommits(n int) []gitCommitInfo {
 
 func (s *Server) buildUntrackedFileChange(relPath string) *gitFileChange {
 	fc := &gitFileChange{Path: relPath, Status: "?", Hunks: []gitDiffHunk{}}
-	abs := filepath.Join(s.repoRoot, relPath)
+	abs := filepath.Join(s.currentRepoRoot(), relPath)
 	st, err := os.Stat(abs)
 	if err != nil || st.IsDir() {
 		return fc
@@ -210,9 +210,9 @@ func parseStatusPath(line string) (code, path string) {
 func (s *Server) apiGitDiff(w http.ResponseWriter) {
 	status := s.gitStatusLines()
 	// Use `git diff HEAD` so both staged and unstaged changes appear cleanly; fallback to `git diff` if unborn HEAD.
-	diffOut, err := exec.Command("git", "-C", s.repoRoot, "diff", "HEAD").Output()
+	diffOut, err := exec.Command("git", "-C", s.currentRepoRoot(), "diff", "HEAD").Output()
 	if err != nil {
-		diffOut, _ = exec.Command("git", "-C", s.repoRoot, "diff").Output()
+		diffOut, _ = exec.Command("git", "-C", s.currentRepoRoot(), "diff").Output()
 	}
 	parsed := parseUnifiedDiff(string(diffOut))
 
@@ -240,7 +240,7 @@ func (s *Server) apiGitDiff(w http.ResponseWriter) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dirty":          len(status) > 0,
-		"repo_root":      s.repoRoot,
+		"repo_root":      s.currentRepoRoot(),
 		"status":         nonNilStrings(status),
 		"diff":           string(diffOut),
 		"files":          files,
@@ -265,15 +265,15 @@ func (s *Server) apiGitCommit(w http.ResponseWriter, r *http.Request) {
 			msg = fmt.Sprintf("Update %d control plane files", len(status))
 		}
 	}
-	if out, err := exec.Command("git", "-C", s.repoRoot, "add", "-A").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", s.currentRepoRoot(), "add", "-A").CombinedOutput(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": strings.TrimSpace(string(out))})
 		return
 	}
-	if out, err := exec.Command("git", "-C", s.repoRoot, "commit", "-m", msg).CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", s.currentRepoRoot(), "commit", "-m", msg).CombinedOutput(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": strings.TrimSpace(string(out))})
 		return
 	}
-	shaBytes, _ := exec.Command("git", "-C", s.repoRoot, "rev-parse", "--short", "HEAD").Output()
+	shaBytes, _ := exec.Command("git", "-C", s.currentRepoRoot(), "rev-parse", "--short", "HEAD").Output()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"sha":     strings.TrimSpace(string(shaBytes)),
@@ -297,26 +297,26 @@ func (s *Server) apiGitDiscard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Check whether path is tracked in HEAD
-		trackedErr := exec.Command("git", "-C", s.repoRoot, "cat-file", "-e", "HEAD:"+cleanRel).Run()
+		trackedErr := exec.Command("git", "-C", s.currentRepoRoot(), "cat-file", "-e", "HEAD:"+cleanRel).Run()
 		if trackedErr == nil {
-			if out, err := exec.Command("git", "-C", s.repoRoot, "checkout", "HEAD", "--", cleanRel).CombinedOutput(); err != nil {
+			if out, err := exec.Command("git", "-C", s.currentRepoRoot(), "checkout", "HEAD", "--", cleanRel).CombinedOutput(); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": strings.TrimSpace(string(out))})
 				return
 			}
 		} else {
-			_ = exec.Command("git", "-C", s.repoRoot, "rm", "-rf", "--cached", "--ignore-unmatch", "--", cleanRel).Run()
-			abs := filepath.Join(s.repoRoot, cleanRel)
+			_ = exec.Command("git", "-C", s.currentRepoRoot(), "rm", "-rf", "--cached", "--ignore-unmatch", "--", cleanRel).Run()
+			abs := filepath.Join(s.currentRepoRoot(), cleanRel)
 			if err := os.RemoveAll(abs); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
 		}
 	} else {
-		if out, err := exec.Command("git", "-C", s.repoRoot, "reset", "--hard", "HEAD").CombinedOutput(); err != nil {
+		if out, err := exec.Command("git", "-C", s.currentRepoRoot(), "reset", "--hard", "HEAD").CombinedOutput(); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": strings.TrimSpace(string(out))})
 			return
 		}
-		if out, err := exec.Command("git", "-C", s.repoRoot, "clean", "-fd").CombinedOutput(); err != nil {
+		if out, err := exec.Command("git", "-C", s.currentRepoRoot(), "clean", "-fd").CombinedOutput(); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": strings.TrimSpace(string(out))})
 			return
 		}

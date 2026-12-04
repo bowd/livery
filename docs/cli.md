@@ -48,11 +48,27 @@ liv login claude personal                             # Run interactive OAuth lo
 
 ## Fleet Control Plane
 
-All control-plane commands resolve the repository via `--repo <dir>`, `$LIVERY_HOME`, `$LIVERY_REPO`, upward walk from `cwd`, `~/.local/share/livery`, or `~/.config/livery/repo`.
+All control-plane commands resolve the repository in priority order:
+
+1. `--repo <dir>`
+2. Global prefix `-c <ctx>` / `--context <ctx>` (must precede the subcommand; flags after `liv <harness> <profile>` are never intercepted)
+3. `$LIVERY_CONTEXT`
+4. `$LIVERY_HOME` / `$LIVERY_REPO`
+5. Active `current` context in `$XDG_CONFIG_HOME/livery/contexts.toml` (`~/.config/livery/contexts.toml`)
+6. Upward walk from `cwd`, `~/.local/share/livery`, or `~/.config/livery/repo`
 
 | Command | Description |
 |---|---|
-| `liv ui [--host 127.0.0.1] [--port 19400] [--no-open]` | Start the Livery Meta-UI server (auto-reloads seamlessly when `~/.local/bin/liv` is updated). |
+| `liv -c <ctx> <command> [...]` | Run any command against a named context without changing the persistent default (alias `--context <ctx>`). |
+| `liv ctx [list] [--json]` | List configured contexts in `~/.config/livery/contexts.toml` (`*` marks active) with repo path and existence status. |
+| `liv ctx use <name>` | Set the persistent `current` context in `contexts.toml`. |
+| `liv ctx add <name> <repo-path> [--description "..."] [--use]` | Add or update a named context repo (optionally switching to it immediately with `--use`). |
+| `liv ctx rm <name>` | Remove a named context from `contexts.toml`. |
+| `liv ctx show [name]` | Print the resolved repository path for the active or named context. |
+| `liv source [list] [--json]` | List upstream `[sources.*]` mounted in `inventory.toml`, including cache path, HEAD commit, locked rules, and warnings. |
+| `liv source sync [--json]` | Shallow-clone or fast-forward pull remote `[sources.*]` into `$XDG_STATE_HOME/livery/sources/<name>` (and verify local-path sources). |
+| `liv promote <source> <category:name> [--branch <br>] [--push] [--json]` | Copy a local item (`skill:`, `mcp:`, `hook:`, `plugin:`, `agent:`, `extra:`, `fragment:`, `profile:`, `launcher:`) into an upstream source checkout and commit cleanly on a feature branch (`livery/promote-<category>-<name>`, never mutating `main`). |
+| `liv ui [--host 127.0.0.1] [--port 19400] [--no-open]` | Start the Livery Meta-UI server with live context switching and upstream source badges (auto-reloads seamlessly when `~/.local/bin/liv` is updated). |
 | `liv check [--repo <dir>]` | Validate `inventory.toml`, profiles, prompt fragments, MCP/hook specs, and launcher profiles. |
 | `liv plan [--target <id>] [--force]` | Compute and display pending `+` / `~` / `-` / `!` changes and `skillshare` diff per environment without writing. Blocks (`!`) if a managed destination was modified on target, changed type, or has un-pulled local/remote Skillshare Git commits since `livery-base` (pass `--force` to preview a forced overwrite). |
 | `liv sync [--target <id>] [--allow-dirty] [--force]` | Compile & push Catalog, Matrix, Prompt Fragments, and Launchers to targets, run `skillshare sync`, update `provenance/lock.toml`, advance each host's `livery-base` Git tag, and (when `skillshare_git_remote` is configured) push each host's per-host `env/<target-slug>` branch with upstream tracking (`@{u}`, compatible out-of-the-box with `runkids/skillshare`'s Herdr mod). Refuses to overwrite target-side drift or un-pulled remote commits unless `--force` is passed (always backs up overwritten paths). |

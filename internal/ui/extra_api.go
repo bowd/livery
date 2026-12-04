@@ -18,8 +18,29 @@ import (
 func (s *Server) handleExtraAPI(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
 	switch {
+	case r.Method == http.MethodGet && p == "/api/contexts":
+		s.apiContextsGet(w)
+		return true
+	case r.Method == http.MethodPost && p == "/api/contexts/switch":
+		s.apiContextsSwitch(w, r)
+		return true
+	case r.Method == http.MethodPost && p == "/api/contexts":
+		s.apiContextsUpsert(w, r)
+		return true
+	case r.Method == http.MethodGet && p == "/api/catalog":
+		s.apiCatalogGet(w)
+		return true
+	case r.Method == http.MethodGet && p == "/api/sources":
+		s.apiSourcesList(w)
+		return true
+	case r.Method == http.MethodPost && p == "/api/sources/sync":
+		s.apiSourcesSync(w)
+		return true
+	case r.Method == http.MethodPost && p == "/api/sources/promote":
+		s.apiSourcesPromote(w, r)
+		return true
 	case r.Method == http.MethodGet && p == "/api/onboard":
-		writeJSON(w, http.StatusOK, fleet.ComputeOnboarding(s.repoRoot))
+		writeJSON(w, http.StatusOK, fleet.ComputeOnboarding(s.currentRepoRoot()))
 		return true
 	case r.Method == http.MethodPost && p == "/api/matrix/cell":
 		s.apiMatrixCell(w, r)
@@ -113,7 +134,7 @@ func (s *Server) apiMatrixCell(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	conf, err := model.SetMatrixCell(s.repoRoot, in.Category, in.Item, in.Env, in.Enabled)
+	conf, err := model.SetMatrixCell(s.currentRepoRoot(), in.Category, in.Item, in.Env, in.Enabled)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -142,7 +163,7 @@ func (s *Server) apiMatrixRow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	updated, skipped, err := model.SetMatrixRow(s.repoRoot, in.Category, in.Item, in.EnableAll)
+	updated, skipped, err := model.SetMatrixRow(s.currentRepoRoot(), in.Category, in.Item, in.EnableAll)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -173,9 +194,9 @@ func (s *Server) apiMatrixProfileResolve(w http.ResponseWriter, r *http.Request)
 	var err error
 	switch in.Action {
 	case "detach":
-		err = model.DetachProfileFromEnv(s.repoRoot, in.Env, in.Profile)
+		err = model.DetachProfileFromEnv(s.currentRepoRoot(), in.Env, in.Profile)
 	case "duplicate":
-		err = model.DuplicateProfileWithoutItem(s.repoRoot, in.Env, in.Profile, in.NewProfile, in.Category, in.Item)
+		err = model.DuplicateProfileWithoutItem(s.currentRepoRoot(), in.Env, in.Profile, in.NewProfile, in.Category, in.Item)
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "action must be detach or duplicate"})
 		return
@@ -202,7 +223,7 @@ func (s *Server) apiProjectAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := model.CreateProjectEnvironment(s.repoRoot, in.Target, in.Slug, in.Path, in.Why); err != nil {
+	if err := model.CreateProjectEnvironment(s.currentRepoRoot(), in.Target, in.Slug, in.Path, in.Why); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -228,7 +249,7 @@ func (s *Server) apiProfileBundleSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := model.SaveProfile(s.repoRoot, in.ID, in.Description, in.Extends, in.Fragments, in.Skills, in.MCP, in.Hooks, in.Agents, in.Extras, in.Plugins, in.Launchers); err != nil {
+	if err := model.SaveProfile(s.currentRepoRoot(), in.ID, in.Description, in.Extends, in.Fragments, in.Skills, in.MCP, in.Hooks, in.Agents, in.Extras, in.Plugins, in.Launchers); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -244,7 +265,7 @@ func (s *Server) apiProfileBundleDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := strings.TrimSpace(fmt.Sprint(body["id"]))
-	if err := model.DeleteProfile(s.repoRoot, id); err != nil {
+	if err := model.DeleteProfile(s.currentRepoRoot(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -254,7 +275,7 @@ func (s *Server) apiProfileBundleDelete(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) apiPromptsList(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -307,6 +328,8 @@ func (s *Server) apiPromptsList(w http.ResponseWriter) {
 			"words":     len(strings.Fields(f.Body)),
 			"profiles":  nonNilStrings(fragToProfiles[f.ID]),
 			"targets":   nonNilStrings(fragToTargets[f.ID]),
+			"source":    f.Source,
+			"locked":    f.Locked,
 		})
 	}
 	areas := make([]string, 0, len(areaSet))
@@ -331,14 +354,14 @@ func (s *Server) apiPromptsSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid prompt fragment JSON: " + err.Error()})
 		return
 	}
-	id, err := model.SavePromptFragment(s.repoRoot, in)
+	id, err := model.SavePromptFragment(s.currentRepoRoot(), in)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	// If prompts/order.toml exists, ensure new fragment is appended to order.toml cleanly
-	if repo, err := model.LoadRepo(s.repoRoot); err == nil && len(repo.FragmentOrder) > 0 {
-		_, _ = model.SavePromptOrder(s.repoRoot, repo.SortedFragmentIDs())
+	if repo, err := model.LoadRepo(s.currentRepoRoot()); err == nil && len(repo.FragmentOrder) > 0 {
+		_, _ = model.SavePromptOrder(s.currentRepoRoot(), repo.SortedFragmentIDs())
 	}
 	s.slots.InvalidatePreviewEnvs()
 	s.invalidateSyncCache("")
@@ -354,7 +377,7 @@ func (s *Server) apiPromptsReorder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON: " + err.Error()})
 		return
 	}
-	saved, err := model.SavePromptOrder(s.repoRoot, in.Order)
+	saved, err := model.SavePromptOrder(s.currentRepoRoot(), in.Order)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -371,7 +394,7 @@ func (s *Server) apiPromptsDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(fmt.Sprint(body["id"]))
-	if err := model.DeletePromptFragment(s.repoRoot, id); err != nil {
+	if err := model.DeletePromptFragment(s.currentRepoRoot(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -379,13 +402,13 @@ func (s *Server) apiPromptsDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiProfilesList(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	store, _ := secrets.NewStore()
-	loaded := launcher.LoadAllProfiles(s.repoRoot)
+	loaded := launcher.LoadAllProfiles(s.currentRepoRoot())
 	rows := launcher.ListProfileRows(loaded, store, "")
 	rowByID := map[string]launcher.ProfileListRow{}
 	for _, r := range rows {
@@ -430,6 +453,8 @@ func (s *Server) apiProfilesList(w http.ResponseWriter) {
 			"t3_display_name":  fmt.Sprint(orEmpty(mapField(t3Tbl, "display_name"))),
 			"t3_accent_color":  fmt.Sprint(orEmpty(mapField(t3Tbl, "accent_color"))),
 			"t3_custom_models": anyToStrings(mapField(t3Tbl, "custom_models")),
+			"source":           sp.Source,
+			"locked":           sp.Locked,
 		})
 	}
 
@@ -447,7 +472,7 @@ func (s *Server) apiProfilesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid profile JSON: " + err.Error()})
 		return
 	}
-	id, err := model.SaveLauncherProfile(s.repoRoot, in)
+	id, err := model.SaveLauncherProfile(s.currentRepoRoot(), in)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -478,7 +503,7 @@ func (s *Server) apiProfilesDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(fmt.Sprint(body["id"]))
-	if err := model.DeleteLauncherProfile(s.repoRoot, id); err != nil {
+	if err := model.DeleteLauncherProfile(s.currentRepoRoot(), id); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -492,7 +517,7 @@ func (s *Server) apiGroupsSet(w http.ResponseWriter, r *http.Request) {
 	if group == "<nil>" {
 		group = ""
 	}
-	if err := model.UpdateLauncherGroup(s.repoRoot, id, group); err != nil {
+	if err := model.UpdateLauncherGroup(s.currentRepoRoot(), id, group); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -500,7 +525,7 @@ func (s *Server) apiGroupsSet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiAppsHerdrSync(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

@@ -269,6 +269,12 @@ func (r *Repo) loadInventory() error {
 	if err != nil {
 		return err
 	}
+	sourceSpecs, err := ParseInventorySources(inv)
+	if err != nil {
+		return err
+	}
+	r.Sources, r.SourceWarnings = ResolveMountedSources(r.Root, sourceSpecs)
+
 	d, _ := inv["defaults"].(map[string]any)
 	if d == nil {
 		d = map[string]any{}
@@ -371,8 +377,8 @@ func (r *Repo) loadInventory() error {
 	return nil
 }
 
-func (r *Repo) loadProfiles() error {
-	dir := filepath.Join(r.Root, "profiles")
+func (r *Repo) loadProfilesFromDir(root, sourceName string, lockedPatterns []string) error {
+	dir := filepath.Join(root, "profiles")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -400,6 +406,13 @@ func (r *Repo) loadProfiles() error {
 		if len(rawSkills) == 0 {
 			rawSkills = asStringSlice(data, "skills")
 		}
+		locked := sourceName != "" && (asBool(data, "locked", false) || MatchLockedPattern(lockedPatterns, "profile", pid))
+		if existing, exists := r.Profiles[pid]; exists && existing.Locked {
+			if sourceName == "" {
+				r.LockedOverrides = append(r.LockedOverrides, fmt.Sprintf("profiles/%s.toml: cannot override locked profile %q from source %q", pid, pid, existing.Source))
+			}
+			continue
+		}
 		r.Profiles[pid] = &Profile{
 			ID:          pid,
 			Description: asString(data, "description", ""),
@@ -412,9 +425,23 @@ func (r *Repo) loadProfiles() error {
 			Extras:      asStringSlice(data, "extras"),
 			Plugins:     asStringSlice(data, "plugins"),
 			Launchers:   asStringSlice(data, "launchers"),
+			Source:      sourceName,
+			Locked:      locked,
 		}
 	}
 	return nil
+}
+
+func (r *Repo) loadProfiles() error {
+	for _, src := range r.Sources {
+		if !src.Available {
+			continue
+		}
+		if err := r.loadProfilesFromDir(src.LocalPath, src.Spec.Name, src.Locked); err != nil {
+			return err
+		}
+	}
+	return r.loadProfilesFromDir(r.Root, "", nil)
 }
 
 // ParseFragment parses a `+++` TOML frontmatter markdown fragment.
@@ -468,21 +495,12 @@ func ParseFragment(path, base string) (*Fragment, error) {
 		Why:       asString(meta, "why", ""),
 		Since:     asString(meta, "since", ""),
 		Body:      body,
+		Locked:    asBool(meta, "locked", false),
 	}, nil
 }
 
-func (r *Repo) loadFragments() error {
-	orderPath := filepath.Join(r.Root, "prompts", "order.toml")
-	if _, err := os.Stat(orderPath); err == nil {
-		var ord struct {
-			Fragments []string `toml:"fragments"`
-		}
-		if _, err := toml.DecodeFile(orderPath, &ord); err != nil {
-			return Errf("%s: %v", orderPath, err)
-		}
-		r.FragmentOrder = ord.Fragments
-	}
-	base := filepath.Join(r.Root, "prompts", "fragments")
+func (r *Repo) loadFragmentsFromDir(root, sourceName string, lockedPatterns []string) error {
+	base := filepath.Join(root, "prompts", "fragments")
 	if _, err := os.Stat(base); os.IsNotExist(err) {
 		return nil
 	}
@@ -497,9 +515,53 @@ func (r *Repo) loadFragments() error {
 		if err != nil {
 			return err
 		}
+		frag.Source = sourceName
+		if sourceName != "" {
+			frag.Locked = frag.Locked || MatchLockedPattern(lockedPatterns, "fragment", frag.ID)
+		} else {
+			frag.Locked = false
+		}
+		if existing, exists := r.Fragments[frag.ID]; exists && existing.Locked {
+			if sourceName == "" {
+				r.LockedOverrides = append(r.LockedOverrides, fmt.Sprintf("prompts/fragments/%s.md: cannot override locked fragment %q from source %q", frag.ID, frag.ID, existing.Source))
+			}
+			return nil
+		}
 		r.Fragments[frag.ID] = frag
 		return nil
 	})
+}
+
+func (r *Repo) loadFragments() error {
+	// Load local order first, then append any upstream order entries not yet listed.
+	orderPath := filepath.Join(r.Root, "prompts", "order.toml")
+	if _, err := os.Stat(orderPath); err == nil {
+		var ord struct {
+			Fragments []string `toml:"fragments"`
+		}
+		if _, err := toml.DecodeFile(orderPath, &ord); err != nil {
+			return Errf("%s: %v", orderPath, err)
+		}
+		r.FragmentOrder = ord.Fragments
+	}
+	for _, src := range r.Sources {
+		if !src.Available {
+			continue
+		}
+		upOrd := filepath.Join(src.LocalPath, "prompts", "order.toml")
+		if _, err := os.Stat(upOrd); err == nil {
+			var ord struct {
+				Fragments []string `toml:"fragments"`
+			}
+			if _, err := toml.DecodeFile(upOrd, &ord); err == nil {
+				r.FragmentOrder = mergeUnique(r.FragmentOrder, ord.Fragments)
+			}
+		}
+		if err := r.loadFragmentsFromDir(src.LocalPath, src.Spec.Name, src.Locked); err != nil {
+			return err
+		}
+	}
+	return r.loadFragmentsFromDir(r.Root, "", nil)
 }
 
 func (r *Repo) loadOverlays() error {
@@ -546,8 +608,8 @@ func (r *Repo) loadOverlays() error {
 	return nil
 }
 
-func (r *Repo) loadMCP() error {
-	dir := filepath.Join(r.Root, "mcp")
+func (r *Repo) loadMCPFromDir(root, sourceName string, lockedPatterns []string) error {
+	dir := filepath.Join(root, "mcp")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -580,9 +642,16 @@ func (r *Repo) loadMCP() error {
 				if sub, ok := v.(map[string]any); ok {
 					overrides[k] = sub
 				}
-			} else if k != "name" && k != "why" && k != "providers" {
+			} else if k != "name" && k != "why" && k != "providers" && k != "locked" {
 				spec[k] = v
 			}
+		}
+		locked := sourceName != "" && (asBool(data, "locked", false) || MatchLockedPattern(lockedPatterns, "mcp", name))
+		if existing, exists := r.MCP[name]; exists && existing.Locked {
+			if sourceName == "" {
+				r.LockedOverrides = append(r.LockedOverrides, fmt.Sprintf("mcp/%s.toml: cannot override locked MCP server %q from source %q", name, name, existing.Source))
+			}
+			continue
 		}
 		r.MCP[name] = &McpServer{
 			Name:      name,
@@ -591,13 +660,27 @@ func (r *Repo) loadMCP() error {
 			Providers: provs,
 			Spec:      spec,
 			Overrides: overrides,
+			Source:    sourceName,
+			Locked:    locked,
 		}
 	}
 	return nil
 }
 
-func (r *Repo) loadHooks() error {
-	dir := filepath.Join(r.Root, "hooks")
+func (r *Repo) loadMCP() error {
+	for _, src := range r.Sources {
+		if !src.Available {
+			continue
+		}
+		if err := r.loadMCPFromDir(src.LocalPath, src.Spec.Name, src.Locked); err != nil {
+			return err
+		}
+	}
+	return r.loadMCPFromDir(r.Root, "", nil)
+}
+
+func (r *Repo) loadHooksFromDir(root, sourceName string, lockedPatterns []string) error {
+	dir := filepath.Join(root, "hooks")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -630,9 +713,16 @@ func (r *Repo) loadHooks() error {
 				if sub, ok := v.(map[string]any); ok {
 					overrides[k] = sub
 				}
-			} else if k != "id" && k != "why" && k != "providers" {
+			} else if k != "id" && k != "why" && k != "providers" && k != "locked" {
 				spec[k] = v
 			}
+		}
+		locked := sourceName != "" && (asBool(data, "locked", false) || MatchLockedPattern(lockedPatterns, "hook", hid))
+		if existing, exists := r.Hooks[hid]; exists && existing.Locked {
+			if sourceName == "" {
+				r.LockedOverrides = append(r.LockedOverrides, fmt.Sprintf("hooks/%s.toml: cannot override locked hook %q from source %q", hid, hid, existing.Source))
+			}
+			continue
 		}
 		r.Hooks[hid] = &HookSpec{
 			ID:        hid,
@@ -641,9 +731,23 @@ func (r *Repo) loadHooks() error {
 			Providers: provs,
 			Spec:      spec,
 			Overrides: overrides,
+			Source:    sourceName,
+			Locked:    locked,
 		}
 	}
 	return nil
+}
+
+func (r *Repo) loadHooks() error {
+	for _, src := range r.Sources {
+		if !src.Available {
+			continue
+		}
+		if err := r.loadHooksFromDir(src.LocalPath, src.Spec.Name, src.Locked); err != nil {
+			return err
+		}
+	}
+	return r.loadHooksFromDir(r.Root, "", nil)
 }
 
 // DeriveProfileName computes the short profile name for `liv <harness> <profile>`
@@ -659,8 +763,8 @@ func DeriveProfileName(id, harness, explicit string) string {
 	return id
 }
 
-func (r *Repo) loadLaunchers() error {
-	dir := filepath.Join(r.Root, "launchers")
+func (r *Repo) loadLaunchersFromDir(root, sourceName string, lockedPatterns []string) error {
+	dir := filepath.Join(root, "launchers")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -688,6 +792,13 @@ func (r *Repo) loadLaunchers() error {
 			shim = asString(data, "shim", "")
 		}
 		prof := DeriveProfileName(lid, harness, asString(data, "profile", ""))
+		locked := sourceName != "" && (asBool(data, "locked", false) || MatchLockedPattern(lockedPatterns, "launcher", lid))
+		if existing, exists := r.Launchers[lid]; exists && existing.Locked {
+			if sourceName == "" {
+				r.LockedOverrides = append(r.LockedOverrides, fmt.Sprintf("launchers/%s.toml: cannot override locked launcher %q from source %q", lid, lid, existing.Source))
+			}
+			continue
+		}
 		r.Launchers[lid] = &LauncherSpec{
 			ID:           lid,
 			Profile:      prof,
@@ -697,9 +808,23 @@ func (r *Repo) loadLaunchers() error {
 			Harness:      harness,
 			Shim:         shim,
 			Raw:          data,
+			Source:       sourceName,
+			Locked:       locked,
 		}
 	}
 	return nil
+}
+
+func (r *Repo) loadLaunchers() error {
+	for _, src := range r.Sources {
+		if !src.Available {
+			continue
+		}
+		if err := r.loadLaunchersFromDir(src.LocalPath, src.Spec.Name, src.Locked); err != nil {
+			return err
+		}
+	}
+	return r.loadLaunchersFromDir(r.Root, "", nil)
 }
 
 // --- lookups & resolution -----------------------------------------------------------------------
@@ -851,8 +976,42 @@ func (r *Repo) Resolve(t *Target) (frags []string, skills []string, err error) {
 			}
 		}
 	}
-	frags = filterOut(frags, t.Remove)
-	skills = filterOut(skills, t.Remove)
+	// Filter out t.Remove except locked items (upstream locked items cannot be disabled)
+	var keptFrags []string
+	for _, f := range frags {
+		if containsStr(t.Remove, f) || containsStr(t.Remove, "fragment:"+f) {
+			if locked, _ := r.IsItemLocked("fragment", f); !locked {
+				continue
+			}
+		}
+		keptFrags = append(keptFrags, f)
+	}
+	frags = keptFrags
+	// Always include locked upstream fragments
+	var lockedFragIDs []string
+	for id, frag := range r.Fragments {
+		if frag.Locked {
+			lockedFragIDs = append(lockedFragIDs, id)
+		}
+	}
+	sort.Strings(lockedFragIDs)
+	for _, id := range lockedFragIDs {
+		if !containsStr(frags, id) {
+			frags = append(frags, id)
+		}
+	}
+
+	var keptSkills []string
+	for _, s := range skills {
+		if containsStr(t.Remove, s) || containsStr(t.Remove, "skill:"+NormalizeSkillName(s)) {
+			if locked, _ := r.IsItemLocked("skill", s); !locked {
+				continue
+			}
+		}
+		keptSkills = append(keptSkills, s)
+	}
+	skills = keptSkills
+
 	if len(r.FragmentOrder) > 0 {
 		frags = r.SortFragmentsCanonical(frags)
 	}
@@ -935,7 +1094,9 @@ func (r *Repo) ResolveLaunchers(t *Target, profileIDs []string) ([]string, error
 	var out []string
 	for _, lid := range selected {
 		if containsStr(t.Remove, "launcher:"+lid) {
-			continue
+			if locked, _ := r.IsItemLocked("launcher", lid); !locked {
+				continue
+			}
 		}
 		spec, ok := r.Launchers[lid]
 		if !ok {
@@ -946,6 +1107,15 @@ func (r *Repo) ResolveLaunchers(t *Target, profileIDs []string) ([]string, error
 		}
 		out = append(out, lid)
 	}
+	// Always include locked upstream launchers
+	var lockedLaunchers []string
+	for lid, sp := range r.Launchers {
+		if sp.Locked && !containsStr(out, lid) {
+			lockedLaunchers = append(lockedLaunchers, lid)
+		}
+	}
+	sort.Strings(lockedLaunchers)
+	out = append(out, lockedLaunchers...)
 	return out, nil
 }
 
@@ -989,12 +1159,21 @@ func (r *Repo) Dirty() bool {
 
 func (r *Repo) LastCommit(paths []string) string {
 	args := []string{"log", "-1", "--format=%h", "--"}
+	localCount := 0
 	for _, p := range paths {
 		rel, err := filepath.Rel(r.Root, p)
-		if err != nil {
-			rel = p
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
 		}
 		args = append(args, rel)
+		localCount++
+	}
+	if localCount == 0 {
+		out, err := r.Git("rev-parse", "--short", "HEAD")
+		if err != nil || out == "" {
+			return "uncommitted"
+		}
+		return out
 	}
 	out, err := r.Git(args...)
 	if err != nil || out == "" {

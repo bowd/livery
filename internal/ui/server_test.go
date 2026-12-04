@@ -9,11 +9,13 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bowd/livery/internal/model"
 	"github.com/bowd/livery/internal/skillshare"
 )
 
@@ -447,5 +449,142 @@ index 9ab3be2..43fac82 100644
 	}
 	if fc.Hunks[0].Lines[2].Kind != "add" || fc.Hunks[0].Lines[2].NewNum != 43 {
 		t.Fatalf("unexpected add line: %+v", fc.Hunks[0].Lines[2])
+	}
+}
+
+func TestContextsSwitchAndSourcesCatalogAPI(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("LIVERY_CONTEXT", "")
+
+	// Build a real upstream team repo (git repo) with a skill & locked prompt fragment
+	teamRoot := t.TempDir()
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	writeF := func(root, rel, content string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeF(teamRoot, "inventory.toml", `[defaults]
+provider_prompt_files = { claude = "~/.claude/CLAUDE.md", codex = "~/.codex/AGENTS.md" }
+skillshare_root = "~/.local/share/livery/skillshare"
+skillshare_mode = "merge"
+
+[[target]]
+id = "bot@team-node"
+ssh = "bot@team-node"
+providers = ["claude", "codex"]
+profiles = []
+`)
+	writeF(teamRoot, "catalog/skillshare/skills/team-skill/SKILL.md", "---\ndescription: Shared team skill\n---\n# Team Skill\n")
+	writeF(teamRoot, "prompts/fragments/safety/team-guard.md", "+++\nid = \"safety/team-guard\"\nproviders = [\"claude\", \"codex\"]\nscope = \"user\"\nwhy = \"Locked team guard\"\n+++\nGuard rule.\n")
+	runGit(teamRoot, "init", "-b", "main")
+	runGit(teamRoot, "config", "user.name", "Test")
+	runGit(teamRoot, "config", "user.email", "test@example.com")
+	runGit(teamRoot, "add", "-A")
+	runGit(teamRoot, "commit", "-m", "Init team repo")
+
+	// Personal repo mounts teamRoot as [sources.team]
+	personalRoot := copyRepoToTemp(t)
+	invPath := filepath.Join(personalRoot, "inventory.toml")
+	invOrig, _ := os.ReadFile(invPath)
+	invWithSrc := string(invOrig) + "\n[sources.team]\nrepo = " + model.TomlScalar(teamRoot) + "\nlocked = [\"fragment:safety/*\"]\n"
+	if err := os.WriteFile(invPath, []byte(invWithSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := startTestServer(t, personalRoot)
+	base := srv.URL()
+	csrf := srv.CSRFToken()
+
+	// 1. GET /api/contexts -> implicit personal context
+	resp, body := doReq(t, "GET", base+"/api/contexts", "", "", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /api/contexts status=%d body=%s", resp.StatusCode, body)
+	}
+	var ctxRes struct {
+		Current    string              `json:"current"`
+		ActiveRepo string              `json:"active_repo"`
+		Contexts   []model.ContextInfo `json:"contexts"`
+	}
+	if err := json.Unmarshal(body, &ctxRes); err != nil {
+		t.Fatalf("decode /api/contexts: %v", err)
+	}
+	if ctxRes.Current != "personal" || ctxRes.ActiveRepo != personalRoot || len(ctxRes.Contexts) != 1 {
+		t.Fatalf("unexpected initial /api/contexts: %+v", ctxRes)
+	}
+
+	// 2. GET /api/catalog exposes upstream sources & item source/locked metadata
+	resp, body = doReq(t, "GET", base+"/api/catalog", "", "", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /api/catalog status=%d body=%s", resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), `"team-skill"`) || !strings.Contains(string(body), `"source":"team"`) || !strings.Contains(string(body), `"locked":true`) {
+		t.Fatalf("expected upstream source & locked flags in /api/catalog: %s", body)
+	}
+
+	// 3. POST /api/sources/sync & POST /api/sources/promote
+	resp, body = doReq(t, "POST", base+"/api/sources/sync", csrf, base, map[string]any{})
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"ok":true`) {
+		t.Fatalf("POST /api/sources/sync status=%d body=%s", resp.StatusCode, body)
+	}
+	resp, body = doReq(t, "POST", base+"/api/sources/promote", csrf, base, map[string]any{
+		"source":   "team",
+		"category": "skill",
+		"item":     "alpha",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"livery/promote-skill-alpha"`) {
+		t.Fatalf("POST /api/sources/promote status=%d body=%s", resp.StatusCode, body)
+	}
+
+	// 4. POST /api/contexts adds "team" and switches to it cleanly (invalidating caches!)
+	srv.mu.Lock()
+	srv.syncCache["dev@macbook"] = SyncStatus{Target: "dev@macbook", OutOfSync: true}
+	srv.mu.Unlock()
+
+	resp, body = doReq(t, "POST", base+"/api/contexts", csrf, base, map[string]any{
+		"name":        "team",
+		"repo":        teamRoot,
+		"description": "Team repo",
+		"switch":      true,
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("POST /api/contexts status=%d body=%s", resp.StatusCode, body)
+	}
+	if srv.currentRepoRoot() != teamRoot {
+		t.Fatalf("expected server repoRoot=%q after switch, got %q", teamRoot, srv.currentRepoRoot())
+	}
+	srv.mu.RLock()
+	cacheLen := len(srv.syncCache)
+	srv.mu.RUnlock()
+	if cacheLen != 0 {
+		t.Fatalf("expected syncCache cleared on context switch, got len=%d", cacheLen)
+	}
+
+	// 5. GET /api/state now reflects team repo's target ("bot@team-node")!
+	resp, body = doReq(t, "GET", base+"/api/state", "", "", nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"bot@team-node"`) || strings.Contains(string(body), `"dev@macbook"`) {
+		t.Fatalf("expected /api/state to serve team targets after switch, got %s", body)
+	}
+
+	// 6. POST /api/contexts/switch back to "personal" restores personal repo!
+	resp, body = doReq(t, "POST", base+"/api/contexts/switch", csrf, base, map[string]any{"name": "personal"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("POST /api/contexts/switch personal status=%d body=%s", resp.StatusCode, body)
+	}
+	resp, body = doReq(t, "GET", base+"/api/state", "", "", nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"dev@macbook"`) {
+		t.Fatalf("expected /api/state back on personal targets, got %s", body)
 	}
 }

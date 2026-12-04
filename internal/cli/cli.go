@@ -29,13 +29,28 @@ import (
 	"github.com/bowd/livery/internal/version"
 )
 
+var cliContextOverride string
+
 func Run(args []string) int {
-	if len(args) == 0 {
+	ctxName, rem, err := extractGlobalContext(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv:", err)
+		return 2
+	}
+	prevCtx := cliContextOverride
+	cliContextOverride = ctxName
+	defer func() { cliContextOverride = prevCtx }()
+
+	if len(rem) == 0 {
+		if ctxName != "" {
+			fmt.Fprintln(os.Stderr, "liv: command required after -c/--context (run `liv --help`)")
+			return 2
+		}
 		printUsage()
 		return 0
 	}
-	cmd := args[0]
-	rest := args[1:]
+	cmd := rem[0]
+	rest := rem[1:]
 
 	// Direct harness launch: `liv <claude|codex|opencode|openclaw|agy> <profile> [args...]`
 	// Accept `antigravity` as an alias for `agy`. Zero flag parsing after <profile>: every trailing argument is passed verbatim!
@@ -55,6 +70,12 @@ func Run(args []string) int {
 		return 0
 	case "_remote":
 		return remote.RunAgentStdio()
+	case "ctx", "context":
+		return cmdCtx(rest)
+	case "source", "sources":
+		return cmdSource(rest)
+	case "promote":
+		return cmdPromote(rest)
 	case "run":
 		return cmdRun(rest)
 	case "list", "ls":
@@ -138,7 +159,10 @@ Profiles, groups & onboarding:
   liv status                          local liv, profile, secret, and Herdr mod checksum status
   liv secret <set|check|list|rm|import-t3>
 
-Fleet & repo control plane:
+Fleet & repo control plane (prefix with -c <ctx> / --context <ctx> to target any context):
+  liv ctx [list|use|add|rm|show]      manage named control-plane contexts (~/.config/livery/contexts.toml)
+  liv source [list|sync]              list or fetch/pull upstream [sources.*] mounted in inventory.toml
+  liv promote <src> <cat:item>        promote a local item onto a clean branch in an upstream source
   liv ui [--port 19400] [--no-open]   open the Livery Meta-UI (wraps stock skillshare ui)
   liv plan [--target <id>] [--force]  preview changes across targets (blocks on target drift unless --force)
   liv sync [--target <id>] [--force]  outward sync: compile & push to environments + tag livery-base / push env branch
@@ -163,7 +187,7 @@ Environments & Herdr mod:
 }
 
 func optionalRepoRoot() string {
-	r, err := model.FindRepoRoot("")
+	r, _, err := model.ResolveContextRepo(cliContextOverride, "")
 	if err != nil {
 		return ""
 	}
@@ -171,7 +195,8 @@ func optionalRepoRoot() string {
 }
 
 func mustRepoRoot(explicit string) (string, error) {
-	return model.FindRepoRoot(explicit)
+	r, _, err := model.ResolveContextRepo(cliContextOverride, explicit)
+	return r, err
 }
 
 func loadProfilesAndStore() (map[string]map[string]any, *secrets.Store, error) {
@@ -444,7 +469,10 @@ func cmdStatus(_ []string) int {
 		}
 		fmt.Printf("  herdr mod       : %s (sha256:%s, key_bound=%v)\n", state, shortExp, hs.KeyBound)
 	}
-	if r := optionalRepoRoot(); r != "" {
+	if r, ctx, err := model.ResolveContextRepo(cliContextOverride, ""); err == nil && r != "" {
+		if ctx != "" {
+			fmt.Printf("  context         : %s\n", ctx)
+		}
 		fmt.Printf("  repo root       : %s\n", r)
 	}
 	return 0
@@ -1104,17 +1132,21 @@ func cmdUI(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	root, err := mustRepoRoot(*repoFlag)
+	root, ctxName, err := model.ResolveContextRepo(cliContextOverride, *repoFlag)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "liv:", err)
 		return 1
 	}
-	srv, err := ui.NewServer(root, *host, *port)
+	srv, err := ui.NewServerWithContext(root, ctxName, *host, *port)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "liv ui:", err)
 		return 1
 	}
-	fmt.Printf("livery ui listening on %s (repo: %s)\n", srv.URL(), root)
+	if ctxName != "" {
+		fmt.Printf("livery ui listening on %s (context: %s, repo: %s)\n", srv.URL(), ctxName, root)
+	} else {
+		fmt.Printf("livery ui listening on %s (repo: %s)\n", srv.URL(), root)
+	}
 	if !*noOpen {
 		openBrowser(srv.URL())
 	}
@@ -1162,7 +1194,12 @@ func cmdUI(args []string) int {
 		return 1
 	}
 	if reexecPath != "" {
-		nextArgs := append([]string{os.Args[0], "ui"}, args...)
+		nextArgs := []string{os.Args[0]}
+		if cliContextOverride != "" {
+			nextArgs = append(nextArgs, "-c", cliContextOverride)
+		}
+		nextArgs = append(nextArgs, "ui")
+		nextArgs = append(nextArgs, args...)
 		hasNoOpen := false
 		for _, a := range args {
 			if a == "--no-open" || a == "-no-open" {

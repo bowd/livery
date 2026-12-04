@@ -7,10 +7,12 @@
     moon: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
     refresh: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
     check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    lock: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
   };
 
   const state = {
     data: null,
+    contextsData: null,
     promptsData: null,
     profilesData: null,
     appsData: null,
@@ -31,13 +33,26 @@
     ssSubPath: "",
     syncBootstrapped: false,
     syncChecking: false,
+    sourcesSyncing: false,
     checkingTargets: {},
     unmanagedScanning: {},
     lastVisCheck: {},
     modalLocked: false,
     bootVersion: "",
     menuOpen: false,
+    ctxMenuOpen: false,
   };
+
+  function renderSourceBadges(source, locked) {
+    let html = "";
+    if (source) {
+      html += `<span class="tag tag-source" title="Mounted read-only from upstream source '${esc(source)}'">${esc(source)}</span>`;
+    }
+    if (locked) {
+      html += `<span class="tag tag-locked" title="Locked by upstream source — cannot be disabled or overridden locally">locked</span>`;
+    }
+    return html;
+  }
 
   function targetSyncSummary(t) {
     const sy = t && t.sync_status;
@@ -197,11 +212,297 @@
   async function refreshState(silent = false) {
     try {
       state.data = await apiGet("/api/state");
+      if (state.data && state.data.context) {
+        state.contextsData = state.data.context;
+      }
       renderTopbar();
       renderWorkspace();
     } catch (err) {
       if (!silent) toast(`Failed to load state: ${err.message}`, "err");
     }
+  }
+
+  async function loadContexts(silent = true) {
+    try {
+      state.contextsData = await apiGet("/api/contexts");
+      renderContextButton();
+      if (state.ctxMenuOpen) renderContextMenu();
+    } catch (err) {
+      if (!silent) toast(err.message, "err");
+    }
+  }
+
+  function closeCtxMenu() {
+    state.ctxMenuOpen = false;
+    const menu = document.getElementById("ctx-switcher-menu");
+    const btn = document.getElementById("ctx-switcher-btn");
+    if (menu) menu.classList.add("hidden");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function renderContextButton() {
+    const lbl = document.getElementById("ctx-switcher-label");
+    if (!lbl) return;
+    const cur = (state.contextsData && state.contextsData.current) || (state.data && state.data.repo && state.data.repo.context) || "personal";
+    lbl.textContent = cur;
+    const btn = document.getElementById("ctx-switcher-btn");
+    if (btn && state.contextsData && state.contextsData.active_repo) {
+      btn.title = `Active context: ${cur} (${state.contextsData.active_repo})`;
+    }
+  }
+
+  function renderContextMenu() {
+    const menu = document.getElementById("ctx-switcher-menu");
+    if (!menu) return;
+    const ctxs = (state.contextsData && state.contextsData.contexts) || [];
+    menu.innerHTML = `
+      <div class="menu-heading">Contexts</div>
+      ${ctxs.map((c) => `
+        <button class="menu-item ${c.active ? "active" : ""}" data-ctx-pick="${esc(c.name)}" ${!c.exists ? `title="Missing inventory.toml at ${esc(c.repo)}"` : ""}>
+          <div style="min-width:0;flex:1">
+            <div class="row" style="gap:6px;flex-wrap:nowrap">
+              <span class="mono small" style="font-weight:${c.active ? "600" : "500"}">${esc(c.name)}</span>
+              ${!c.exists ? `<span class="tag tag-bad">missing</span>` : ""}
+            </div>
+            <div class="ctx-menu-meta">${esc(c.description || c.repo)}</div>
+          </div>
+          ${c.active ? ICONS.check : ""}
+        </button>`).join("") || `<div class="xs subtle" style="padding:8px 10px">No contexts configured</div>`}
+      <div class="menu-sep"></div>
+      <button class="menu-item" id="ctx-add-btn"><span>+ Add context repo…</span></button>
+    `;
+    for (const b of menu.querySelectorAll("[data-ctx-pick]")) {
+      b.onclick = () => {
+        const name = b.dataset.ctxPick;
+        closeCtxMenu();
+        if (state.contextsData && state.contextsData.current === name) return;
+        switchContext(name);
+      };
+    }
+    const addBtn = document.getElementById("ctx-add-btn");
+    if (addBtn) addBtn.onclick = () => { closeCtxMenu(); openAddContextModal(); };
+  }
+
+  async function resetAfterContextChange() {
+    state.bundles = {};
+    state.promptsData = null;
+    state.profilesData = null;
+    state.appsData = null;
+    state.ssSlotMeta = {};
+    state.opsOutput = {};
+    state.checkingTargets = {};
+    state.unmanagedScanning = {};
+    state.editingProfile = null;
+    await loadContexts(true);
+    await refreshState(false);
+    if (state.scope === "env") {
+      const exists = (state.data?.targets || []).some((t) => t.id === state.selectedTarget);
+      if (!exists) {
+        state.scope = "fleet";
+        state.fleetTab = "environments";
+        state.selectedTarget = null;
+        syncURL(true);
+      }
+    }
+    if (state.scope === "fleet" && state.fleetTab === "catalog") {
+      if (state.catalogSub === "prompts") await loadPrompts(true).catch(() => {});
+      else if (state.catalogSub === "launchers" || state.catalogSub === "apps") await loadProfilesAndApps(true).catch(() => {});
+      else if (state.catalogSub === "skillshare") ensureCatalogSkillshare(true);
+    } else if (state.scope === "env" && state.selectedTarget) {
+      await loadBundle(state.selectedTarget, true).catch(() => {});
+      if (state.envTab === "skillshare") ensureEnvSkillshare(state.selectedTarget, true);
+    }
+    renderTopbar();
+    renderWorkspace();
+    runFleetSyncStatus(true);
+  }
+
+  async function switchContext(name) {
+    try {
+      const res = await apiPost("/api/contexts/switch", { name });
+      state.contextsData = { current: res.current, active_repo: res.active_repo, contexts: res.contexts || [] };
+      toast(`Switched context to ${res.current}`, "ok");
+      await resetAfterContextChange();
+    } catch (err) {
+      toast(`Context switch failed: ${err.message}`, "err");
+    }
+  }
+
+  function openAddContextModal() {
+    openModal({
+      title: "Add context repository",
+      bodyHtml: `
+        <div class="field-grid">
+          <div><label class="field-label">Context name</label><input id="ctx-new-name" class="input mono" style="width:100%" placeholder="team" /></div>
+          <div><label class="field-label">Repository path</label><input id="ctx-new-repo" class="input mono" style="width:100%" placeholder="~/Workspace/team-livery" /></div>
+        </div>
+        <div style="margin-bottom:14px">
+          <label class="field-label">Description (optional)</label>
+          <input id="ctx-new-desc" class="input" style="width:100%" placeholder="Shared team environments & agents" />
+        </div>
+        <label class="toggle-row">
+          <span>Switch to this context immediately</span>
+          <span class="switch"><input type="checkbox" id="ctx-new-switch" checked /><span class="switch-track"></span></span>
+        </label>
+      `,
+      buttons: [
+        { label: "Cancel", cls: "btn" },
+        {
+          label: "Save context",
+          cls: "btn btn-pri",
+          close: false,
+          onClick: async () => {
+            const name = document.getElementById("ctx-new-name").value.trim();
+            const repo = document.getElementById("ctx-new-repo").value.trim();
+            const description = document.getElementById("ctx-new-desc").value.trim();
+            const sw = Boolean(document.getElementById("ctx-new-switch").checked);
+            if (!name || !repo) { toast("Enter both context name and repo path", "warn"); return; }
+            try {
+              const res = await apiPost("/api/contexts", { name, repo, description, switch: sw });
+              state.contextsData = { current: res.current, active_repo: res.active_repo, contexts: res.contexts || [] };
+              closeModal();
+              toast(sw ? `Added & switched to ${name}` : `Saved context ${name}`, "ok");
+              if (sw) await resetAfterContextChange();
+              else renderTopbar();
+            } catch (err) { toast(err.message, "err"); }
+          },
+        },
+      ],
+    });
+  }
+
+  async function syncUpstreamSources() {
+    if (state.sourcesSyncing) return;
+    state.sourcesSyncing = true;
+    renderWorkspace();
+    try {
+      const res = await apiPost("/api/sources/sync", {});
+      const results = res.results || [];
+      const failed = results.filter((r) => !r.ok);
+      if (failed.length) {
+        toast(`Sources sync: ${failed.map((f) => `${f.name}: ${f.error}`).join("; ")}`, "err");
+      } else {
+        const msg = results.map((r) => `${r.name} (${r.status})`).join(", ") || "no sources";
+        toast(`Synced sources: ${msg}`, "ok");
+      }
+      state.bundles = {};
+      state.promptsData = null;
+      state.profilesData = null;
+      await refreshState(true);
+      if (state.scope === "fleet" && state.fleetTab === "catalog" && state.catalogSub === "prompts") {
+        await loadPrompts(true).catch(() => {});
+        renderWorkspace();
+      }
+    } catch (err) {
+      toast(`Sync sources failed: ${err.message}`, "err");
+    } finally {
+      state.sourcesSyncing = false;
+      renderWorkspace();
+    }
+  }
+
+  function openPromoteModal(presetCategory = "", presetItem = "") {
+    const sources = (state.data && state.data.sources) || [];
+    if (!sources.length) {
+      toast("No upstream [sources.*] configured in inventory.toml", "warn");
+      return;
+    }
+    const normCat = (c) => {
+      const m = { skills: "skill", mcp: "mcp", hooks: "hook", plugins: "plugin", agents: "agent", extras: "extra", prompts: "fragment", profiles: "profile", launchers: "launcher" };
+      return m[c] || c || "skill";
+    };
+    const cat = normCat(presetCategory);
+    const ss = (state.data && state.data.catalog && state.data.catalog.skillshare) || {};
+    const localItemsByCat = {
+      skill: (ss.skills || []).filter((x) => !x.source).map((x) => x.name),
+      mcp: (ss.mcp || []).filter((x) => !x.source).map((x) => x.name),
+      hook: (ss.hooks || []).filter((x) => !x.source).map((x) => x.name),
+      plugin: (ss.plugins || []).filter((x) => !x.source).map((x) => x.name),
+      agent: (ss.agents || []).filter((x) => !x.source).map((x) => x.name),
+      extra: (ss.extras || []).filter((x) => !x.source).map((x) => x.name),
+      fragment: ((state.data && state.data.catalog && state.data.catalog.prompts) || []).filter((x) => !x.source).map((x) => x.id),
+      profile: ((state.data && state.data.catalog && state.data.catalog.profiles) || []).filter((x) => !x.source).map((x) => x.id),
+      launcher: ((state.data && state.data.matrix && state.data.matrix.categories && state.data.matrix.categories.launchers) || []).filter((x) => !x.source).map((x) => x.id),
+    };
+    const catOptions = ["skill", "mcp", "hook", "plugin", "agent", "extra", "fragment", "profile", "launcher"];
+
+    openModal({
+      title: "Promote local item to upstream source",
+      bodyHtml: `
+        <p class="small muted" style="margin:0 0 14px">Copies a local item into an upstream source repo and commits it on a clean feature branch (never mutates <code>main</code>).</p>
+        <div class="field-grid">
+          <div>
+            <label class="field-label">Upstream source</label>
+            <select id="pr-src" class="input mono" style="width:100%">
+              ${sources.map((s) => `<option value="${esc(s.spec.name)}">${esc(s.spec.name)} (${esc(s.kind)})</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Category</label>
+            <select id="pr-cat" class="input mono" style="width:100%">
+              ${catOptions.map((c) => `<option value="${c}" ${cat === c ? "selected" : ""}>${c}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="field-grid">
+          <div>
+            <label class="field-label">Local item</label>
+            <input id="pr-item" list="pr-item-list" class="input mono" style="width:100%" value="${esc(presetItem)}" placeholder="my-skill" />
+            <datalist id="pr-item-list"></datalist>
+          </div>
+          <div>
+            <label class="field-label">Branch name (optional)</label>
+            <input id="pr-branch" class="input mono" style="width:100%" placeholder="livery/promote-..." />
+          </div>
+        </div>
+        <label class="toggle-row">
+          <span>Push branch to origin remote</span>
+          <span class="switch"><input type="checkbox" id="pr-push" /><span class="switch-track"></span></span>
+        </label>
+        <div id="pr-result" style="margin-top:12px"></div>
+      `,
+      buttons: [
+        { label: "Close", cls: "btn" },
+        {
+          label: "Promote to branch",
+          cls: "btn btn-pri",
+          close: false,
+          onClick: async (btn) => {
+            const source = document.getElementById("pr-src").value;
+            const category = document.getElementById("pr-cat").value;
+            const item = document.getElementById("pr-item").value.trim();
+            const branch = document.getElementById("pr-branch").value.trim();
+            const push = Boolean(document.getElementById("pr-push").checked);
+            if (!item) { toast("Select or enter a local item name", "warn"); return; }
+            btn.disabled = true;
+            btn.innerHTML = `<span class="spinner"></span><span>Promoting…</span>`;
+            try {
+              const res = await apiPost("/api/sources/promote", { source, category, item, branch, push });
+              toast(res.message || `Promoted ${category}:${item}`, "ok");
+              const box = document.getElementById("pr-result");
+              if (box) {
+                box.innerHTML = `
+                  <pre class="code">${esc(res.message)}\nbranch: ${esc(res.branch)} (base: ${esc(res.base_branch)}, commit: ${esc(res.commit)})\nfiles : ${esc((res.files || []).join(", "))}${(res.next_steps || []).length ? `\n\nNext steps:\n${res.next_steps.map((x) => "  " + x).join("\n")}` : ""}</pre>
+                `;
+              }
+              btn.textContent = "Promoted ✓";
+            } catch (err) {
+              btn.disabled = false;
+              btn.textContent = "Promote to branch";
+              toast(err.message, "err");
+            }
+          },
+        },
+      ],
+    });
+
+    const syncList = () => {
+      const c = document.getElementById("pr-cat").value;
+      const dl = document.getElementById("pr-item-list");
+      if (dl) dl.innerHTML = (localItemsByCat[c] || []).map((n) => `<option value="${esc(n)}"></option>`).join("");
+    };
+    syncList();
+    document.getElementById("pr-cat").onchange = syncList;
   }
 
   async function loadPrompts(force = false) {
@@ -334,6 +635,14 @@
         try {
           const d = JSON.parse(ev.data || "{}");
           if (d.target && d.status) applyTargetSyncStatus(d.target, d.status);
+        } catch (_) {}
+      });
+      es.addEventListener("context-switched", (ev) => {
+        try {
+          const d = JSON.parse(ev.data || "{}");
+          if (d.current && (!state.contextsData || state.contextsData.current !== d.current)) {
+            resetAfterContextChange();
+          }
         } catch (_) {}
       });
       es.addEventListener("fleet-sync-status", (ev) => {
@@ -554,8 +863,21 @@
   }
 
   document.getElementById("brand-home").onclick = () => goFleet("environments");
+  document.getElementById("ctx-switcher-btn").onclick = async (e) => {
+    e.stopPropagation();
+    closeMenu();
+    state.ctxMenuOpen = !state.ctxMenuOpen;
+    const menu = document.getElementById("ctx-switcher-menu");
+    menu.classList.toggle("hidden", !state.ctxMenuOpen);
+    document.getElementById("ctx-switcher-btn").setAttribute("aria-expanded", String(state.ctxMenuOpen));
+    if (state.ctxMenuOpen) {
+      renderContextMenu();
+      await loadContexts(true);
+    }
+  };
   document.getElementById("env-switcher-btn").onclick = (e) => {
     e.stopPropagation();
+    closeCtxMenu();
     state.menuOpen = !state.menuOpen;
     const menu = document.getElementById("env-switcher-menu");
     menu.classList.toggle("hidden", !state.menuOpen);
@@ -564,6 +886,7 @@
   };
   document.addEventListener("click", (e) => {
     if (state.menuOpen && !document.getElementById("switcher-wrap").contains(e.target)) closeMenu();
+    if (state.ctxMenuOpen && !document.getElementById("ctx-switcher-wrap").contains(e.target)) closeCtxMenu();
   });
 
   function renderSwitcherMenu() {
@@ -608,6 +931,7 @@
   function renderTopbar() {
     if (!state.data) return;
     const { repo } = state.data;
+    renderContextButton();
 
     const lbl = document.getElementById("switcher-label");
     if (state.scope === "fleet") {
@@ -782,6 +1106,33 @@
             }).join("")}
           </div>
 
+          ${(state.data.sources || []).length ? `
+            <div class="card">
+              <div class="card-head">
+                <div class="row" style="gap:8px">
+                  <h2 class="card-title">Upstream Sources (${state.data.sources.length})</h2>
+                  <span class="xs subtle">read-only mounted catalogs &amp; prompts</span>
+                </div>
+                <div class="row">
+                  <button class="btn btn-sm" id="fl-promote">Promote…</button>
+                  <button class="btn btn-sm" id="fl-sync-sources" ${state.sourcesSyncing ? "disabled" : ""}>${state.sourcesSyncing ? "Syncing…" : "Sync sources"}</button>
+                </div>
+              </div>
+              ${state.data.sources.map((src) => `
+                <div class="list-row">
+                  <div>
+                    <div class="row" style="gap:8px">
+                      <span class="host-name">${esc(src.spec.name)}</span>
+                      <span class="tag">${esc(src.kind)}</span>
+                      <span class="tag ${src.available ? "tag-ok" : "tag-warn"}">${src.available ? (src.commit || "ready") : "not synced"}</span>
+                      ${(src.locked || []).length ? `<span class="tag tag-locked">${src.locked.length} locked rule${src.locked.length === 1 ? "" : "s"}</span>` : ""}
+                    </div>
+                    <div class="host-meta mono">${esc(src.spec.repo)}${src.spec.branch ? ` @ ${esc(src.spec.branch)}` : ""}</div>
+                    ${src.warning ? `<div class="xs" style="color:var(--warn);margin-top:3px">${esc(src.warning)}</div>` : ""}
+                  </div>
+                </div>`).join("")}
+            </div>` : ""}
+
           <div class="row-between" style="margin-bottom:18px">
             <div class="row">
               ${herdr && herdr.herdr_present ? `
@@ -811,6 +1162,10 @@
     document.getElementById("fl-audit").onclick = () => runFleetOp("audit", "/api/fleet/audit", "Skill Security Audit");
     document.getElementById("fl-doctor").onclick = () => runFleetOp("doctor", "/api/fleet/doctor", "Fleet Doctor");
     document.getElementById("fl-secrets").onclick = () => runFleetOp("secrets", "/api/fleet/secrets-status", "Secrets Parity");
+    const syncSrcBtn = document.getElementById("fl-sync-sources");
+    if (syncSrcBtn) syncSrcBtn.onclick = () => syncUpstreamSources();
+    const promBtn = document.getElementById("fl-promote");
+    if (promBtn) promBtn.onclick = () => openPromoteModal("skill", "");
     const hbtn = document.getElementById("fl-herdr");
     if (hbtn) hbtn.onclick = () => installHerdrMod();
     for (const b of main.querySelectorAll("[data-onb-act]")) {
@@ -845,12 +1200,14 @@
       ["apps", "Local Apps"],
     ];
 
+    const hasSources = (state.data.sources || []).length > 0;
     const headerBar = `
       <div class="catalog-bar">
         <div class="seg-control">
           ${subs.map(([id, lbl]) => `<button class="seg-opt ${state.catalogSub === id ? "active" : ""}" data-csub="${id}">${esc(lbl)}</button>`).join("")}
         </div>
         <div class="row" style="gap:8px">
+          ${hasSources ? `<button class="btn btn-sm" id="cat-sync-sources" ${state.sourcesSyncing ? "disabled" : ""}>${state.sourcesSyncing ? "Syncing…" : "Sync sources"}</button><button class="btn btn-sm" id="cat-promote">Promote…</button>` : ""}
           <span class="xs subtle">
             ${state.catalogSub === "skillshare"
               ? `Inside Skillshare: Skills · Agents · Extras · MCP · Hooks · Plugins`
@@ -909,6 +1266,10 @@
     if (toM) toM.onclick = () => goFleet("matrix");
     const rel = root.querySelector("#cat-reload-ss");
     if (rel) rel.onclick = () => { ensureCatalogSkillshare(true); refreshState(true); };
+    const syncSrc = root.querySelector("#cat-sync-sources");
+    if (syncSrc) syncSrc.onclick = () => syncUpstreamSources();
+    const prom = root.querySelector("#cat-promote");
+    if (prom) prom.onclick = () => openPromoteModal(state.catalogSub === "prompts" ? "fragment" : state.catalogSub === "launchers" ? "launcher" : state.catalogSub === "profiles" ? "profile" : "skill", "");
     for (const b of root.querySelectorAll("[data-csub]")) {
       b.onclick = () => goFleet("catalog", b.dataset.csub);
     }
@@ -957,6 +1318,7 @@
               <div style="min-width:0;flex:1">
                 <div class="row" style="gap:6px">
                   <span class="host-name">${esc(f.id)}</span>
+                  ${renderSourceBadges(f.source, f.locked)}
                   ${(f.providers || []).map((p) => `<span class="tag">${esc(p)}</span>`).join("")}
                   ${f.scope && f.scope !== "user" ? `<span class="tag tag-accent">${esc(f.scope)}</span>` : ""}
                   <span class="xs subtle">${f.words || 0} words · ${(f.targets || []).length} hosts</span>
@@ -970,8 +1332,9 @@
                 <button type="button" class="icon-btn" data-move-frag="${esc(f.id)}" data-move-dir="-1" ${idx === 0 ? "disabled" : ""} title="Move earlier">↑</button>
                 <button type="button" class="icon-btn" data-move-frag="${esc(f.id)}" data-move-dir="1" ${idx === filtered.length - 1 ? "disabled" : ""} title="Move later">↓</button>
               ` : ""}
-              <button class="btn btn-sm" data-edit-frag="${esc(f.id)}">Edit</button>
-              <button class="btn btn-sm btn-ghost" data-del-frag="${esc(f.id)}">Delete</button>
+              ${!f.source && (state.data.sources || []).length ? `<button class="btn btn-sm btn-ghost" data-promote-frag="${esc(f.id)}" title="Promote fragment to upstream source">Promote</button>` : ""}
+              ${!f.locked ? `<button class="btn btn-sm" data-edit-frag="${esc(f.id)}">${f.source ? "Override" : "Edit"}</button>` : ""}
+              ${!f.source ? `<button class="btn btn-sm btn-ghost" data-del-frag="${esc(f.id)}">Delete</button>` : ""}
             </div>
           </div>`).join("") || `<div class="card-body small muted">No matching prompt fragments.</div>`}
       </div>
@@ -1079,6 +1442,9 @@
         });
       }
     }
+    for (const b of main.querySelectorAll("[data-promote-frag]")) {
+      b.onclick = (e) => { e.stopPropagation(); openPromoteModal("fragment", b.dataset.promoteFrag); };
+    }
     for (const b of main.querySelectorAll("[data-edit-frag]")) {
       const f = all.find((x) => x.id === b.dataset.editFrag);
       if (f) b.onclick = () => openPromptModal(f, reload);
@@ -1180,6 +1546,7 @@
             <div>
               <div class="row" style="gap:8px">
                 <span class="host-name">${esc(p.command)}</span>
+                ${renderSourceBadges(p.source, p.locked)}
                 ${p.auth_mode ? `<span class="tag">${esc(p.auth_mode)}</span>` : ""}
                 ${p.session_group ? `<span class="tag tag-accent">grp:${esc(p.session_group)}</span>` : `<span class="tag">${esc(p.mode || "direct")}</span>`}
                 ${!p.secrets_ok ? `<span class="tag tag-bad" title="${esc((p.missing_secrets || []).join(", "))}">missing secret</span>` : ""}
@@ -1187,8 +1554,8 @@
               <div class="host-meta">${esc(p.description || p.id)}</div>
             </div>
             <div class="row">
-              <button class="btn btn-sm" data-edit-prof="${esc(p.id)}">Edit</button>
-              <button class="btn btn-sm btn-ghost" data-del-prof="${esc(p.id)}">Delete</button>
+              ${!p.locked ? `<button class="btn btn-sm" data-edit-prof="${esc(p.id)}">${p.source ? "Override" : "Edit"}</button>` : ""}
+              ${!p.source ? `<button class="btn btn-sm btn-ghost" data-del-prof="${esc(p.id)}">Delete</button>` : ""}
             </div>
           </div>`).join("") || `<div class="card-body small muted">No launchers yet.</div>`}
       </div>
@@ -1348,13 +1715,16 @@
           return `
             <div class="list-row clickable" data-open-pb="${esc(pr.id)}">
               <div>
-                <div class="host-name">${esc(pr.id)}</div>
+                <div class="row" style="gap:6px">
+                  <span class="host-name">${esc(pr.id)}</span>
+                  ${renderSourceBadges(pr.source, pr.locked)}
+                </div>
                 <div class="small muted">${esc(pr.description || "")}</div>
                 <div class="xs mono subtle" style="margin-top:3px">${esc(bits.join(" · ") || "empty")}</div>
               </div>
               <div class="row">
-                <button class="btn btn-sm" data-edit-pb="${esc(pr.id)}">Edit</button>
-                <button class="btn btn-sm btn-ghost" data-del-pb="${esc(pr.id)}">Delete</button>
+                ${!pr.locked ? `<button class="btn btn-sm" data-edit-pb="${esc(pr.id)}">${pr.source ? "Override" : "Edit"}</button>` : ""}
+                ${!pr.source ? `<button class="btn btn-sm btn-ghost" data-del-pb="${esc(pr.id)}">Delete</button>` : ""}
               </div>
             </div>`;
         }).join("")}
@@ -1638,6 +2008,7 @@
                 : `Click any cell to enable/disable per host, or click <strong>All</strong> to toggle the whole row. Blue cells come from a Profile.`}</p>
             </div>
             <div class="row">
+              ${(state.data.sources || []).length ? `<button class="btn btn-sm" id="mx-sync-sources" ${state.sourcesSyncing ? "disabled" : ""}>${state.sourcesSyncing ? "Syncing…" : "Sync sources"}</button>` : ""}
               ${isProfilesTab ? `<button class="btn" id="mx-new-profile">+ New profile</button>` : ""}
               <button class="btn btn-pri" id="mx-sync-all" title="Push compiled Catalog &amp; Matrix rules to all hosts">Push to all hosts</button>
             </div>
@@ -1678,15 +2049,24 @@
                         <td class="m-col-item">
                           <div class="row-between" style="gap:8px;flex-wrap:nowrap">
                             <div style="min-width:0;${isProfilesTab ? "cursor:pointer" : ""}" ${isProfilesTab ? `data-mx-edit-prof="${esc(r.id)}"` : ""} title="${esc(r.description ? `${r.label} — ${r.description}` : r.label)}">
-                              <div class="mono" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.label)}</div>
+                              <div class="row" style="gap:5px;flex-wrap:nowrap">
+                                <span class="mono" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.label)}</span>
+                                ${renderSourceBadges(r.source, r.locked)}
+                              </div>
                               ${r.description ? `<div class="xs subtle" style="max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.description)}</div>` : ""}
                             </div>
-                            ${isProfilesTab ? `<button type="button" class="btn btn-sm btn-ghost" data-mx-edit-prof="${esc(r.id)}">Edit →</button>` : ""}
+                            <div class="row" style="gap:4px;flex-shrink:0;flex-wrap:nowrap">
+                              ${!r.source && (state.data.sources || []).length ? `<button type="button" class="icon-btn promote-mini-btn" data-mx-promote="${esc(r.id)}" title="Promote ${esc(r.id)} to upstream source">↑</button>` : ""}
+                              ${isProfilesTab ? `<button type="button" class="btn btn-sm btn-ghost" data-mx-edit-prof="${esc(r.id)}">Edit →</button>` : ""}
+                            </div>
                           </div>
                         </td>
                         ${envs.map((env) => {
                           const c = (r.cells && r.cells[env.id]) || { supported: false };
                           if (!c.supported) return `<td class="m-cell"><span class="m-unsupported">—</span></td>`;
+                          if (c.locked || c.source === "locked") {
+                            return `<td class="m-cell"><button type="button" class="m-btn m-locked" disabled title="Locked by upstream source '${esc(r.source || "upstream")}' — cannot be disabled">${ICONS.lock}</button></td>`;
+                          }
                           if (c.source === "profile") {
                             return `<td class="m-cell"><button type="button" class="m-btn m-profile" data-mx-cell="1" data-mx-item="${esc(r.id)}" data-mx-env="${esc(env.id)}" data-mx-next="0" title="Inherited from profile '${esc(c.profile)}' — click for options">${ICONS.check}</button></td>`;
                           }
@@ -1705,6 +2085,11 @@
     `;
 
     document.getElementById("mx-sync-all").onclick = () => confirmFleetSync();
+    const mxSyncSrc = document.getElementById("mx-sync-sources");
+    if (mxSyncSrc) mxSyncSrc.onclick = () => syncUpstreamSources();
+    for (const b of main.querySelectorAll("[data-mx-promote]")) {
+      b.onclick = (e) => { e.stopPropagation(); openPromoteModal(state.matrixTab, b.dataset.mxPromote); };
+    }
     const newProfBtn = document.getElementById("mx-new-profile");
     if (newProfBtn) newProfBtn.onclick = () => openNewProfileModal();
     for (const b of main.querySelectorAll("[data-mx-edit-prof]")) {
@@ -3505,6 +3890,7 @@
 
   applyRouteFromLocation();
   connectLiveEvents();
+  loadContexts(true);
   refreshState().then(async () => {
     await navigateFromCurrentURL();
     syncURL(true);

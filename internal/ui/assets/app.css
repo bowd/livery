@@ -935,3 +935,62 @@ tr.diff-ctx .diff-code { color: var(--ink-2); }
 .toast.ok::before { background: var(--ok); }
 .toast.err::before { background: var(--bad); }
 .toast.warn::before { background: var(--warn); }
+
+/* Context switcher & upstream source provenance badges */
+.ctx-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 150px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-family: var(--fm);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.ctx-trigger:hover,
+.ctx-trigger[aria-expanded="true"] { color: var(--ink); border-color: var(--line-2); background: var(--surface); }
+.ctx-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-trigger .chev { color: var(--ink-3); flex-shrink: 0; }
+.ctx-menu-meta {
+  font-family: var(--fm);
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 210px;
+}
+
+.tag-source {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-family: var(--fm);
+  font-size: 11px;
+  padding: 1px 7px;
+}
+.tag-locked {
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-family: var(--fm);
+  font-size: 11px;
+  padding: 1px 7px;
+}
+.m-btn.m-locked {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: transparent;
+  cursor: not-allowed;
+  opacity: 0.92;
+}
+.promote-mini-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+  flex-shrink: 0;
+}

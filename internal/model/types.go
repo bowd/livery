@@ -184,6 +184,8 @@ type Fragment struct {
 	Why       string
 	Since     string
 	Body      string
+	Source    string // "" for local repo, or upstream source name (e.g. "team")
+	Locked    bool
 }
 
 type Skill struct {
@@ -218,6 +220,8 @@ type Profile struct {
 	Extras      []string
 	Plugins     []string
 	Launchers   []string
+	Source      string
+	Locked      bool
 }
 
 type LauncherSpec struct {
@@ -229,6 +233,8 @@ type LauncherSpec struct {
 	Harness      string
 	Shim         string
 	Raw          map[string]any
+	Source       string
+	Locked       bool
 }
 
 type McpServer struct {
@@ -238,6 +244,8 @@ type McpServer struct {
 	Providers []string
 	Spec      map[string]any
 	Overrides map[string]map[string]any
+	Source    string
+	Locked    bool
 }
 
 func (m *McpServer) ForProvider(prov string) map[string]any {
@@ -258,6 +266,8 @@ type HookSpec struct {
 	Providers []string
 	Spec      map[string]any
 	Overrides map[string]map[string]any
+	Source    string
+	Locked    bool
 }
 
 func (h *HookSpec) ForProvider(prov string) map[string]any {
@@ -297,15 +307,18 @@ type LockTarget struct {
 }
 
 type Repo struct {
-	Root          string
-	Targets       []*Target
-	Profiles      map[string]*Profile
-	Fragments     map[string]*Fragment
-	FragmentOrder []string
-	Overlays      []*Overlay
-	MCP           map[string]*McpServer
-	Hooks         map[string]*HookSpec
-	Launchers     map[string]*LauncherSpec
+	Root            string
+	Targets         []*Target
+	Sources         []*MountedSource
+	SourceWarnings  []string
+	LockedOverrides []string
+	Profiles        map[string]*Profile
+	Fragments       map[string]*Fragment
+	FragmentOrder   []string
+	Overlays        []*Overlay
+	MCP             map[string]*McpServer
+	Hooks           map[string]*HookSpec
+	Launchers       map[string]*LauncherSpec
 }
 
 type CatalogSkill struct {

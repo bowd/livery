@@ -53,24 +53,39 @@ type sseEvent struct {
 }
 
 type Server struct {
-	repoRoot   string
-	host       string
-	port       int
-	csrfToken  string
-	slots      *SlotManager
-	httpServer *http.Server
-	listener   net.Listener
-	mu             sync.RWMutex
-	probeCache     map[string]remote.HostProbe
-	driftCache     map[string]fleet.EnvDriftReport
-	syncCache      map[string]SyncStatus
-	unmanagedCache map[string]fleet.UnmanagedReport
+	repoRoot        string
+	currentContext  string
+	initialRepoRoot string
+	initialContext  string
+	host            string
+	port            int
+	csrfToken       string
+	slots           *SlotManager
+	httpServer      *http.Server
+	listener        net.Listener
+	mu              sync.RWMutex
+	probeCache      map[string]remote.HostProbe
+	driftCache      map[string]fleet.EnvDriftReport
+	syncCache       map[string]SyncStatus
+	unmanagedCache  map[string]fleet.UnmanagedReport
 
 	sseMu      sync.Mutex
 	sseClients map[chan sseEvent]struct{}
 	slotTimers map[string]*time.Timer
 	shutdownCh chan struct{}
 	closeOnce  sync.Once
+}
+
+func (s *Server) currentRepoRoot() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.repoRoot
+}
+
+func (s *Server) activeContextState() (ctxName, repoRoot string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.currentContext, s.repoRoot
 }
 
 func (s *Server) invalidateSyncCache(tid string) {
@@ -127,7 +142,7 @@ func (s *Server) scheduleSlotSyncCheck(slotID string) {
 			return
 		default:
 		}
-		repo, err := model.LoadRepo(s.repoRoot)
+		repo, err := model.LoadRepo(s.currentRepoRoot())
 		if err != nil {
 			return
 		}
@@ -242,8 +257,15 @@ func loadOrCreateCSRFToken(ephemeral bool) string {
 }
 
 func NewServer(repoRoot, host string, port int) (*Server, error) {
+	return NewServerWithContext(repoRoot, "", host, port)
+}
+
+func NewServerWithContext(repoRoot, contextName, host string, port int) (*Server, error) {
 	if host == "" {
 		host = "127.0.0.1"
+	}
+	if abs, err := filepath.Abs(model.ExpandHome(repoRoot)); err == nil {
+		repoRoot = abs
 	}
 	tok := loadOrCreateCSRFToken(port == 0)
 
@@ -253,19 +275,22 @@ func NewServer(repoRoot, host string, port int) (*Server, error) {
 	}
 	actualPort := ln.Addr().(*net.TCPAddr).Port
 	s := &Server{
-		repoRoot:   repoRoot,
-		host:       host,
-		port:       actualPort,
-		csrfToken:  tok,
-		slots:      NewSlotManager(repoRoot, host, actualPort),
-		listener:   ln,
-		probeCache:     map[string]remote.HostProbe{},
-		driftCache:     map[string]fleet.EnvDriftReport{},
-		syncCache:      map[string]SyncStatus{},
-		unmanagedCache: map[string]fleet.UnmanagedReport{},
-		sseClients: map[chan sseEvent]struct{}{},
-		slotTimers: map[string]*time.Timer{},
-		shutdownCh: make(chan struct{}),
+		repoRoot:        repoRoot,
+		currentContext:  strings.TrimSpace(contextName),
+		initialRepoRoot: repoRoot,
+		initialContext:  strings.TrimSpace(contextName),
+		host:            host,
+		port:            actualPort,
+		csrfToken:       tok,
+		slots:           NewSlotManager(repoRoot, host, actualPort),
+		listener:        ln,
+		probeCache:      map[string]remote.HostProbe{},
+		driftCache:      map[string]fleet.EnvDriftReport{},
+		syncCache:       map[string]SyncStatus{},
+		unmanagedCache:  map[string]fleet.UnmanagedReport{},
+		sseClients:      map[chan sseEvent]struct{}{},
+		slotTimers:      map[string]*time.Timer{},
+		shutdownCh:      make(chan struct{}),
 	}
 	s.slots.onMutation = func(slotID string) {
 		if slotID == "catalog" {
@@ -538,7 +563,7 @@ func writeJSON(w http.ResponseWriter, code int, payload any) {
 }
 
 func (s *Server) gitStatusLines() []string {
-	cmd := exec.Command("git", "-C", s.repoRoot, "status", "--porcelain")
+	cmd := exec.Command("git", "-C", s.currentRepoRoot(), "status", "--porcelain")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -553,7 +578,8 @@ func (s *Server) gitStatusLines() []string {
 }
 
 func (s *Server) apiState(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repoRoot := s.currentRepoRoot()
+	repo, err := model.LoadRepo(repoRoot)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -561,7 +587,8 @@ func (s *Server) apiState(w http.ResponseWriter) {
 	ssBin, ssVer := skillshare.LocalVersion("")
 	gitLines := s.gitStatusLines()
 	lockAll, _ := model.LoadLock(repo.Root)
-	catSS := skillshare.LoadCatalog(repo.Root)
+	catSS := skillshare.LoadCatalogForRepo(repo)
+	ctxPayload, _ := s.buildContextPayload()
 
 	s.mu.RLock()
 	probes := make(map[string]remote.HostProbe, len(s.probeCache))
@@ -663,10 +690,10 @@ func (s *Server) apiState(w http.ResponseWriter) {
 	}
 	sort.Strings(pkeys)
 	fragToProfiles := map[string][]string{}
-	profDesc := map[string]string{}
+	profMeta := map[string]model.MatrixItemMeta{}
 	for _, k := range pkeys {
 		pr := repo.Profiles[k]
-		profDesc[k] = pr.Description
+		profMeta[k] = model.MatrixItemMeta{Description: pr.Description, Source: pr.Source, Locked: pr.Locked}
 		for _, fid := range pr.Fragments {
 			fragToProfiles[fid] = append(fragToProfiles[fid], k)
 		}
@@ -686,18 +713,21 @@ func (s *Server) apiState(w http.ResponseWriter) {
 			"extras":      nonNilStrings(pr.Extras),
 			"plugins":     nonNilStrings(pr.Plugins),
 			"launchers":   nonNilStrings(pr.Launchers),
+			"source":      pr.Source,
+			"locked":      pr.Locked,
 		})
 	}
 
 	var catPrompts []map[string]any
 	promptIDs := repo.SortedFragmentIDs()
-	promptDesc := map[string]string{}
+	promptMeta := map[string]model.MatrixItemMeta{}
 	for idx, fid := range promptIDs {
 		f := repo.Fragments[fid]
-		promptDesc[fid] = fmt.Sprintf("#%d · %s", idx+1, f.Why)
+		desc := fmt.Sprintf("#%d · %s", idx+1, f.Why)
 		if f.Why == "" {
-			promptDesc[fid] = fmt.Sprintf("#%d", idx+1)
+			desc = fmt.Sprintf("#%d", idx+1)
 		}
+		promptMeta[fid] = model.MatrixItemMeta{Description: desc, Source: f.Source, Locked: f.Locked}
 		catPrompts = append(catPrompts, map[string]any{
 			"id":        f.ID,
 			"rank":      idx + 1,
@@ -709,84 +739,96 @@ func (s *Server) apiState(w http.ResponseWriter) {
 			"words":     len(strings.Fields(f.Body)),
 			"profiles":  nonNilStrings(fragToProfiles[f.ID]),
 			"targets":   nonNilStrings(fragToTargets[f.ID]),
+			"source":    f.Source,
+			"locked":    f.Locked,
 		})
 	}
 
 	var lkeys []string
-	launchDesc := map[string]string{}
+	launchMeta := map[string]model.MatrixItemMeta{}
 	for k := range repo.Launchers {
 		lkeys = append(lkeys, k)
 	}
 	sort.Strings(lkeys)
 	for _, k := range lkeys {
 		sp := repo.Launchers[k]
-		launchDesc[k] = fmt.Sprintf("liv %s %s", sp.Harness, sp.Profile)
+		launchMeta[k] = model.MatrixItemMeta{
+			Description: fmt.Sprintf("liv %s %s", sp.Harness, sp.Profile),
+			Source:      sp.Source,
+			Locked:      sp.Locked,
+		}
 	}
 
-	// Build unified catalog name/desc maps for interactive Matrix (union of Skillshare Catalog + legacy repo MCP/Hooks)
+	// Build unified catalog name/meta maps for interactive Matrix (union of Skillshare Catalog + legacy repo MCP/Hooks)
 	ssNames := catSS.ItemNamesByCategory()
-	skillDesc := map[string]string{}
+	skillMeta := map[string]model.MatrixItemMeta{}
 	for _, rs := range catSS.Skills {
-		skillDesc[rs.Name] = rs.Description
+		skillMeta[rs.Name] = model.MatrixItemMeta{Description: rs.Description, Source: rs.Source, Locked: rs.Locked}
 	}
 	mcpSet := map[string]bool{}
-	mcpDesc := map[string]string{}
+	mcpMeta := map[string]model.MatrixItemMeta{}
 	for _, m := range catSS.MCP {
 		mcpSet[m.Name] = true
-		mcpDesc[m.Name] = m.Summary
+		mcpMeta[m.Name] = model.MatrixItemMeta{Description: m.Summary, Source: m.Source, Locked: m.Locked}
 	}
 	for name, m := range repo.MCP {
 		if !mcpSet[name] {
 			mcpSet[name] = true
 			ssNames["mcp"] = append(ssNames["mcp"], name)
-			mcpDesc[name] = m.Why
+			mcpMeta[name] = model.MatrixItemMeta{Description: m.Why, Source: m.Source, Locked: m.Locked}
 		}
 	}
 	sort.Strings(ssNames["mcp"])
 
 	hookSet := map[string]bool{}
-	hookDesc := map[string]string{}
+	hookMeta := map[string]model.MatrixItemMeta{}
 	for _, h := range catSS.Hooks {
 		hookSet[h.Name] = true
-		hookDesc[h.Name] = h.Description
+		hookMeta[h.Name] = model.MatrixItemMeta{Description: h.Description, Source: h.Source, Locked: h.Locked}
 	}
 	for hid, h := range repo.Hooks {
 		if !hookSet[hid] {
 			hookSet[hid] = true
 			ssNames["hooks"] = append(ssNames["hooks"], hid)
-			hookDesc[hid] = h.Why
+			hookMeta[hid] = model.MatrixItemMeta{Description: h.Why, Source: h.Source, Locked: h.Locked}
 		}
 	}
 	sort.Strings(ssNames["hooks"])
 
-	agentDesc := map[string]string{}
+	agentMeta := map[string]model.MatrixItemMeta{}
 	for _, a := range catSS.Agents {
-		agentDesc[a.Name] = a.Description
+		agentMeta[a.Name] = model.MatrixItemMeta{Description: a.Description, Source: a.Source, Locked: a.Locked}
 	}
-	extraDesc := map[string]string{}
+	extraMeta := map[string]model.MatrixItemMeta{}
 	for _, e := range catSS.Extras {
-		extraDesc[e.Name] = e.Summary
+		extraMeta[e.Name] = model.MatrixItemMeta{Description: e.Summary, Source: e.Source, Locked: e.Locked}
 	}
-	pluginDesc := map[string]string{}
+	pluginMeta := map[string]model.MatrixItemMeta{}
 	for _, pl := range catSS.Plugins {
-		pluginDesc[pl.Name] = pl.Summary
+		pluginMeta[pl.Name] = model.MatrixItemMeta{Description: pl.Summary, Source: pl.Source, Locked: pl.Locked}
 	}
 
 	matrixCategories := map[string][]model.MatrixRow{
-		"profiles":  repo.BuildMatrixRows("profiles", pkeys, profDesc),
-		"skills":    repo.BuildMatrixRows("skills", ssNames["skills"], skillDesc),
-		"mcp":       repo.BuildMatrixRows("mcp", ssNames["mcp"], mcpDesc),
-		"hooks":     repo.BuildMatrixRows("hooks", ssNames["hooks"], hookDesc),
-		"extras":    repo.BuildMatrixRows("extras", ssNames["extras"], extraDesc),
-		"agents":    repo.BuildMatrixRows("agents", ssNames["agents"], agentDesc),
-		"plugins":   repo.BuildMatrixRows("plugins", ssNames["plugins"], pluginDesc),
-		"prompts":   repo.BuildMatrixRows("prompts", promptIDs, promptDesc),
-		"launchers": repo.BuildMatrixRows("launchers", lkeys, launchDesc),
+		"profiles":  repo.BuildMatrixRowsWithMeta("profiles", pkeys, profMeta),
+		"skills":    repo.BuildMatrixRowsWithMeta("skills", ssNames["skills"], skillMeta),
+		"mcp":       repo.BuildMatrixRowsWithMeta("mcp", ssNames["mcp"], mcpMeta),
+		"hooks":     repo.BuildMatrixRowsWithMeta("hooks", ssNames["hooks"], hookMeta),
+		"extras":    repo.BuildMatrixRowsWithMeta("extras", ssNames["extras"], extraMeta),
+		"agents":    repo.BuildMatrixRowsWithMeta("agents", ssNames["agents"], agentMeta),
+		"plugins":   repo.BuildMatrixRowsWithMeta("plugins", ssNames["plugins"], pluginMeta),
+		"prompts":   repo.BuildMatrixRowsWithMeta("prompts", promptIDs, promptMeta),
+		"launchers": repo.BuildMatrixRowsWithMeta("launchers", lkeys, launchMeta),
+	}
+
+	srcs := repo.Sources
+	if srcs == nil {
+		srcs = []*model.MountedSource{}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo": map[string]any{
 			"root":                       repo.Root,
+			"context":                    ctxPayload.Current,
 			"catalog_dir":                catSS.Dir,
 			"version":                    version.Version,
 			"dirty":                      len(gitLines) > 0,
@@ -795,9 +837,12 @@ func (s *Server) apiState(w http.ResponseWriter) {
 			"local_skillshare_bin":       ssBin,
 			"local_skillshare_version":   ssVer,
 		},
-		"herdr":    herdr.Status(""),
-		"onboard":  fleet.ComputeOnboarding(s.repoRoot),
-		"targets":  nonNilSliceAny(targetRows),
+		"context":         ctxPayload,
+		"sources":         srcs,
+		"source_warnings": nonNilStrings(repo.SourceWarnings),
+		"herdr":           herdr.Status(""),
+		"onboard":         fleet.ComputeOnboarding(repoRoot),
+		"targets":         nonNilSliceAny(targetRows),
 		"projects": nonNilSliceAny(projectRows),
 		"catalog": map[string]any{
 			"skillshare":       catSS,
@@ -851,7 +896,7 @@ func (s *Server) buildBundleJSON(repo *model.Repo, t *model.Target) (map[string]
 		})
 	}
 
-	catSS := skillshare.LoadCatalog(repo.Root)
+	catSS := skillshare.LoadCatalogForRepo(repo)
 	catSkillByName := map[string]skillshare.RepoSkill{}
 	for _, rs := range catSS.Skills {
 		catSkillByName[rs.Name] = rs
@@ -954,7 +999,7 @@ func (s *Server) buildBundleJSON(repo *model.Repo, t *model.Target) (map[string]
 }
 
 func (s *Server) apiTargetBundle(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -979,7 +1024,7 @@ func (s *Server) apiTargetConfig(w http.ResponseWriter, r *http.Request, tid str
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "patch object required"})
 		return
 	}
-	changed, err := model.UpdateTargetInInventory(s.repoRoot, tid, patch)
+	changed, err := model.UpdateTargetInInventory(s.currentRepoRoot(), tid, patch)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -987,7 +1032,7 @@ func (s *Server) apiTargetConfig(w http.ResponseWriter, r *http.Request, tid str
 	s.slots.InvalidatePreviewTarget(tid)
 	s.invalidateSyncCache(tid)
 	s.scheduleSlotSyncCheck("env/" + tid)
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1016,7 +1061,7 @@ func (s *Server) apiEnsureEnv(w http.ResponseWriter, r *http.Request, tid string
 	body := readJSONBody(r)
 	mode, _ := body["mode"].(string)
 	restart, _ := body["restart"].(bool)
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1035,7 +1080,7 @@ func (s *Server) apiEnsureEnv(w http.ResponseWriter, r *http.Request, tid string
 }
 
 func (s *Server) apiTargetProbe(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1053,7 +1098,7 @@ func (s *Server) apiTargetProbe(w http.ResponseWriter, tid string) {
 }
 
 func (s *Server) apiFleetProbe(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1082,7 +1127,7 @@ func (s *Server) apiFleetProbe(w http.ResponseWriter) {
 }
 
 func (s *Server) apiTargetPlan(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1105,7 +1150,7 @@ func (s *Server) apiTargetPlan(w http.ResponseWriter, tid string) {
 }
 
 func (s *Server) apiFleetPlan(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1133,7 +1178,7 @@ func (s *Server) apiTargetSync(w http.ResponseWriter, r *http.Request, tid strin
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sync requires confirm: true"})
 		return
 	}
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1154,7 +1199,7 @@ func (s *Server) apiTargetSync(w http.ResponseWriter, r *http.Request, tid strin
 	}
 	s.slots.InvalidatePreviewTarget(tid)
 	s.invalidateSyncCache(tid)
-	if updatedRepo, err := model.LoadRepo(s.repoRoot); err == nil {
+	if updatedRepo, err := model.LoadRepo(s.currentRepoRoot()); err == nil {
 		if ut, err := updatedRepo.Target(tid); err == nil {
 			_ = s.computeTargetSyncStatus(updatedRepo, ut)
 		}
@@ -1172,7 +1217,7 @@ func (s *Server) apiTargetPull(w http.ResponseWriter, r *http.Request, tid strin
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pull requires confirm: true"})
 		return
 	}
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1243,7 +1288,7 @@ func (s *Server) computeTargetSyncStatus(repo *model.Repo, t *model.Target) Sync
 }
 
 func (s *Server) apiTargetSyncPreview(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1258,7 +1303,7 @@ func (s *Server) apiTargetSyncPreview(w http.ResponseWriter, tid string) {
 }
 
 func (s *Server) apiFleetSyncStatus(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1282,7 +1327,7 @@ func (s *Server) apiFleetSyncStatus(w http.ResponseWriter) {
 }
 
 func (s *Server) apiTargetDrift(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1300,7 +1345,7 @@ func (s *Server) apiTargetDrift(w http.ResponseWriter, tid string) {
 }
 
 func (s *Server) apiFleetDrift(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1334,7 +1379,7 @@ func (s *Server) apiFleetSync(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "fleet sync requires confirm: true"})
 		return
 	}
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1379,7 +1424,7 @@ func (s *Server) apiTargetBackwardSync(w http.ResponseWriter, r *http.Request, t
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "backward-sync requires confirm: true"})
 		return
 	}
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1394,7 +1439,7 @@ func (s *Server) apiTargetBackwardSync(w http.ResponseWriter, r *http.Request, t
 	s.invalidateSyncCache(tid)
 	// Refresh sync + drift cache after applying backward sync (skip if a push immediately follows)
 	if !payload.SkipRefresh {
-		if updatedRepo, err := model.LoadRepo(s.repoRoot); err == nil {
+		if updatedRepo, err := model.LoadRepo(s.currentRepoRoot()); err == nil {
 			if ut, err := updatedRepo.Target(tid); err == nil {
 				_ = s.computeTargetSyncStatus(updatedRepo, ut)
 			}
@@ -1419,7 +1464,7 @@ func (s *Server) apiTargetEnvOverride(w http.ResponseWriter, r *http.Request, ti
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1461,7 +1506,7 @@ func (s *Server) apiTargetEnvOverride(w http.ResponseWriter, r *http.Request, ti
 }
 
 func (s *Server) apiTargetUnmanaged(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1492,7 +1537,7 @@ func (s *Server) apiTargetUnmanagedApply(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unmanaged/apply requires confirm: true"})
 		return
 	}
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1508,7 +1553,7 @@ func (s *Server) apiTargetUnmanagedApply(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	// Re-scan unmanaged state and schedule sync check so topbar Sync lights up immediately
-	if updatedRepo, err := model.LoadRepo(s.repoRoot); err == nil {
+	if updatedRepo, err := model.LoadRepo(s.currentRepoRoot()); err == nil {
 		if ut, err := updatedRepo.Target(tid); err == nil {
 			fresh := fleet.InspectHostUnmanaged(updatedRepo, ut)
 			s.mu.Lock()
@@ -1523,7 +1568,7 @@ func (s *Server) apiTargetUnmanagedApply(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) apiTargetAudit(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1533,7 +1578,7 @@ func (s *Server) apiTargetAudit(w http.ResponseWriter, tid string) {
 }
 
 func (s *Server) apiFleetAudit(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1543,7 +1588,7 @@ func (s *Server) apiFleetAudit(w http.ResponseWriter) {
 }
 
 func (s *Server) apiTargetDoctor(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1558,7 +1603,7 @@ func (s *Server) apiTargetDoctor(w http.ResponseWriter, tid string) {
 }
 
 func (s *Server) apiFleetDoctor(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1568,7 +1613,7 @@ func (s *Server) apiFleetDoctor(w http.ResponseWriter) {
 }
 
 func (s *Server) apiTargetSecrets(w http.ResponseWriter, tid string) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1584,7 +1629,7 @@ func (s *Server) apiTargetSecrets(w http.ResponseWriter, tid string) {
 }
 
 func (s *Server) apiFleetSecrets(w http.ResponseWriter) {
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1606,7 +1651,7 @@ func (s *Server) apiTargetInstallSkillshare(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	method, _ := body["method"].(string)
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1630,7 +1675,7 @@ func (s *Server) apiTargetBootstrapLiv(w http.ResponseWriter, r *http.Request, t
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bootstrap-liv requires confirm: true"})
 		return
 	}
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1640,7 +1685,7 @@ func (s *Server) apiTargetBootstrapLiv(w http.ResponseWriter, r *http.Request, t
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	res, err := remote.BootstrapLiv(s.repoRoot, t)
+	res, err := remote.BootstrapLiv(s.currentRepoRoot(), t)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -1658,7 +1703,7 @@ func (s *Server) apiTargetRemove(w http.ResponseWriter, r *http.Request, tid str
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "remove requires confirm: true"})
 		return
 	}
-	if err := model.RemoveTargetFromInventory(s.repoRoot, tid); err != nil {
+	if err := model.RemoveTargetFromInventory(s.currentRepoRoot(), tid); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1670,7 +1715,7 @@ func (s *Server) apiTargetRemove(w http.ResponseWriter, r *http.Request, tid str
 }
 
 func (s *Server) apiEnvDiscover(w http.ResponseWriter) {
-	repo, _ := model.LoadRepo(s.repoRoot)
+	repo, _ := model.LoadRepo(s.currentRepoRoot())
 	hosts := fleet.DiscoverEnvironments(repo)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hosts": hosts})
 }
@@ -1686,7 +1731,7 @@ func (s *Server) apiEnvProbe(w http.ResponseWriter, r *http.Request) {
 	if suggestedID == "<nil>" {
 		suggestedID = ""
 	}
-	repo, err := model.LoadRepo(s.repoRoot)
+	repo, err := model.LoadRepo(s.currentRepoRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1702,13 +1747,14 @@ func (s *Server) apiEnvAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid target JSON: " + err.Error()})
 		return
 	}
-	if err := model.AddTargetToInventory(s.repoRoot, spec); err != nil {
+	repoRoot := s.currentRepoRoot()
+	if err := model.AddTargetToInventory(repoRoot, spec); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if repo, err := model.LoadRepo(s.repoRoot); err == nil {
+	if repo, err := model.LoadRepo(repoRoot); err == nil {
 		if t, err := repo.Target(spec.ID); err == nil {
-			_ = skillshare.SaveEnvOverride(s.repoRoot, t.ID, skillshare.LoadEnvOverride(s.repoRoot, t))
+			_ = skillshare.SaveEnvOverride(repoRoot, t.ID, skillshare.LoadEnvOverride(repoRoot, t))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": spec.ID})
@@ -1718,7 +1764,7 @@ func (s *Server) apiHerdrInstallMod(w http.ResponseWriter, r *http.Request) {
 	body := readJSONBody(r)
 	symlink, _ := body["symlink"].(bool)
 	st, err := herdr.InstallMod(herdr.InstallOptions{
-		RepoRoot:    s.repoRoot,
+		RepoRoot:    s.currentRepoRoot(),
 		Symlink:     symlink,
 		CompatAlias: true,
 		UpdateKeys:  true,

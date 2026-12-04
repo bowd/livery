@@ -36,6 +36,29 @@ func CheckRepo(root string) []string {
 		return []string{err.Error()}
 	}
 	var errs []string
+	errs = append(errs, repo.LockedOverrides...)
+	errs = append(errs, CheckLockedSkillshareViolations(repo)...)
+
+	// Build a lookup of upstream locked skillshare items (for t.Remove checks)
+	upstreamSSLocked := map[string]map[string]string{}
+	for _, src := range repo.Sources {
+		if !src.Available {
+			continue
+		}
+		scanned := scanSkillshareCatalogNames(src.LocalPath)
+		for cat, entries := range scanned {
+			for name, isLocked := range entries {
+				if isLocked || MatchLockedPattern(src.Locked, cat, name) {
+					if upstreamSSLocked[cat] == nil {
+						upstreamSSLocked[cat] = map[string]string{}
+					}
+					if _, exists := upstreamSSLocked[cat][name]; !exists {
+						upstreamSSLocked[cat][name] = src.Spec.Name
+					}
+				}
+			}
+		}
+	}
 
 	// Unique target IDs & basic field checks
 	seenTargets := map[string]bool{}
@@ -44,6 +67,14 @@ func CheckRepo(root string) []string {
 			errs = append(errs, fmt.Sprintf("inventory.toml: duplicate target id %q", t.ID))
 		}
 		seenTargets[t.ID] = true
+		for _, rem := range t.Remove {
+			cat, itemID := ParseRemoveEntry(rem)
+			if locked, srcName := repo.IsItemLocked(cat, itemID); locked {
+				errs = append(errs, fmt.Sprintf("%s: cannot remove locked item %q (locked by source %q)", t.ID, rem, srcName))
+			} else if srcName := upstreamSSLocked[cat][itemID]; srcName != "" {
+				errs = append(errs, fmt.Sprintf("%s: cannot remove locked item %q (locked by source %q)", t.ID, rem, srcName))
+			}
+		}
 		for _, p := range t.Providers {
 			if !containsStr(Providers, p) {
 				errs = append(errs, fmt.Sprintf("%s: unknown provider %q", t.ID, p))
@@ -143,9 +174,13 @@ func CheckRepo(root string) []string {
 				errs = append(errs, fmt.Sprintf("%s: missing event", where))
 			}
 			if sc := asString(sp, "script", ""); sc != "" {
+				hookBase := filepath.Dir(h.Path)
+				if hookBase == "" || hookBase == "." {
+					hookBase = filepath.Join(repo.Root, "hooks")
+				}
 				if strings.Contains(sc, "/") || strings.HasPrefix(sc, ".") {
 					errs = append(errs, fmt.Sprintf("%s: script must be a filename in hooks/scripts/", where))
-				} else if _, err := os.Stat(filepath.Join(repo.Root, "hooks", "scripts", sc)); err != nil {
+				} else if _, err := os.Stat(filepath.Join(hookBase, "scripts", sc)); err != nil {
 					errs = append(errs, fmt.Sprintf("%s: hooks/scripts/%s is missing", where, sc))
 				}
 			}

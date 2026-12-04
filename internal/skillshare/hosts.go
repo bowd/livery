@@ -31,6 +31,8 @@ type RepoSkill struct {
 	Description string `json:"description"`
 	Bytes       int    `json:"bytes"`
 	Words       int    `json:"words"`
+	Source      string `json:"source,omitempty"`
+	Locked      bool   `json:"locked,omitempty"`
 }
 
 // DiscoverRepoSkills finds every skill directory (containing SKILL.md) under <repo>/skillshare/skills.

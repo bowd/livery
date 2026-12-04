@@ -21,9 +21,17 @@ type MatrixEnv struct {
 // MatrixCell describes whether an item is enabled on an environment and why.
 type MatrixCell struct {
 	Enabled   bool   `json:"enabled"`
-	Source    string `json:"source"`            // "none" | "direct" | "profile"
+	Source    string `json:"source"`            // "none" | "direct" | "profile" | "locked"
 	Profile   string `json:"profile,omitempty"` // profile ID if Source == "profile"
+	Locked    bool   `json:"locked,omitempty"`
 	Supported bool   `json:"supported"`
+}
+
+// MatrixItemMeta carries display description and upstream provenance for one Matrix row.
+type MatrixItemMeta struct {
+	Description string
+	Source      string
+	Locked      bool
 }
 
 // MatrixRow is one catalog item row across all Matrix environments.
@@ -32,6 +40,8 @@ type MatrixRow struct {
 	Label       string                `json:"label"`
 	Description string                `json:"description,omitempty"`
 	Category    string                `json:"category"`
+	Source      string                `json:"source,omitempty"`
+	Locked      bool                  `json:"locked,omitempty"`
 	AllSelected bool                  `json:"all_selected"`
 	Cells       map[string]MatrixCell `json:"cells"`
 }
@@ -201,7 +211,7 @@ func (r *Repo) ResolveHostCategoryItems(t *Target, category string) (items []str
 		}
 	}
 
-	// 3. Respect legacy t.Remove entries if any exist in inventory.toml
+	// 3. Respect legacy t.Remove entries if any exist in inventory.toml (never removing locked upstream items)
 	if len(t.Remove) > 0 {
 		var filtered []string
 		for _, id := range items {
@@ -213,12 +223,40 @@ func (r *Repo) ResolveHostCategoryItems(t *Target, category string) (items []str
 				}
 			}
 			if removed {
+				if locked, _ := r.IsItemLocked(category, id); locked {
+					filtered = append(filtered, id)
+					continue
+				}
 				delete(sourceByItem, id)
 			} else {
 				filtered = append(filtered, id)
 			}
 		}
 		items = filtered
+	}
+	// 4. Enforce locked upstream items for model-managed categories
+	if category == "prompts" {
+		var lockedIDs []string
+		for id, f := range r.Fragments {
+			if f.Locked {
+				lockedIDs = append(lockedIDs, id)
+			}
+		}
+		sort.Strings(lockedIDs)
+		for _, id := range lockedIDs {
+			addFrom(id, "locked:"+r.Fragments[id].Source)
+		}
+	} else if category == "launchers" {
+		var lockedIDs []string
+		for id, l := range r.Launchers {
+			if l.Locked {
+				lockedIDs = append(lockedIDs, id)
+			}
+		}
+		sort.Strings(lockedIDs)
+		for _, id := range lockedIDs {
+			addFrom(id, "locked:"+r.Launchers[id].Source)
+		}
 	}
 	if category == "prompts" && len(r.FragmentOrder) > 0 {
 		items = r.SortFragmentsCanonical(items)
@@ -244,6 +282,15 @@ func (r *Repo) BuildMatrixEnvs() []MatrixEnv {
 
 // BuildMatrixRows constructs interactive Matrix rows for one category.
 func (r *Repo) BuildMatrixRows(category string, itemIDs []string, descriptions map[string]string) []MatrixRow {
+	meta := make(map[string]MatrixItemMeta, len(descriptions))
+	for id, d := range descriptions {
+		meta[id] = MatrixItemMeta{Description: d}
+	}
+	return r.BuildMatrixRowsWithMeta(category, itemIDs, meta)
+}
+
+// BuildMatrixRowsWithMeta constructs interactive Matrix rows with upstream source & locked metadata.
+func (r *Repo) BuildMatrixRowsWithMeta(category string, itemIDs []string, meta map[string]MatrixItemMeta) []MatrixRow {
 	envs := r.BuildMatrixEnvs()
 	hostSources := map[string]map[string]string{}
 	for _, t := range r.Targets {
@@ -257,6 +304,15 @@ func (r *Repo) BuildMatrixRows(category string, itemIDs []string, descriptions m
 
 	rows := make([]MatrixRow, 0, len(itemIDs))
 	for _, id := range itemIDs {
+		im := meta[id]
+		if !im.Locked {
+			if locked, lsrc := r.IsItemLocked(category, id); locked {
+				im.Locked = true
+				if im.Source == "" {
+					im.Source = lsrc
+				}
+			}
+		}
 		cells := map[string]MatrixCell{}
 		supportedCount := 0
 		enabledCount := 0
@@ -265,7 +321,12 @@ func (r *Repo) BuildMatrixRows(category string, itemIDs []string, descriptions m
 				supportedCount++
 				src := hostSources[env.ID][id]
 				cell := MatrixCell{Supported: true, Source: "none"}
-				if src == "direct" {
+				if im.Locked && category != "profiles" {
+					cell.Enabled = true
+					cell.Source = "locked"
+					cell.Locked = true
+					enabledCount++
+				} else if src == "direct" {
 					cell.Enabled = true
 					cell.Source = "direct"
 					enabledCount++
@@ -273,6 +334,11 @@ func (r *Repo) BuildMatrixRows(category string, itemIDs []string, descriptions m
 					cell.Enabled = true
 					cell.Source = "profile"
 					cell.Profile = strings.TrimPrefix(src, "profile:")
+					enabledCount++
+				} else if strings.HasPrefix(src, "locked:") {
+					cell.Enabled = true
+					cell.Source = "locked"
+					cell.Locked = true
 					enabledCount++
 				}
 				cells[env.ID] = cell
@@ -301,8 +367,10 @@ func (r *Repo) BuildMatrixRows(category string, itemIDs []string, descriptions m
 		rows = append(rows, MatrixRow{
 			ID:          id,
 			Label:       id,
-			Description: descriptions[id],
+			Description: im.Description,
 			Category:    category,
+			Source:      im.Source,
+			Locked:      im.Locked,
 			AllSelected: supportedCount > 0 && enabledCount == supportedCount,
 			Cells:       cells,
 		})
@@ -400,7 +468,10 @@ func SetMatrixCell(repoRoot, category, itemID, envID string, enabled bool) (*Mat
 		return nil, nil
 	}
 
-	// Disabling: check Profile guardrail!
+	// Disabling: check locked upstream guardrail first, then Profile guardrail!
+	if locked, srcName := repo.IsItemLocked(category, itemID); locked {
+		return nil, Errf("%q is locked by upstream source %q and cannot be disabled", itemID, srcName)
+	}
 	if strings.HasPrefix(curSrc, "profile:") {
 		profID := strings.TrimPrefix(curSrc, "profile:")
 		return &MatrixConflict{

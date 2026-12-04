@@ -142,6 +142,44 @@ since = "2026-11-01"
 
 ---
 
+## Named Contexts (`~/.config/livery/contexts.toml`)
+
+When managing multiple independent control planes (for example a `personal` workstation fleet and a shared `team` repository), named contexts live in `$XDG_CONFIG_HOME/livery/contexts.toml`:
+
+```toml
+current = "personal"
+
+[context.personal]
+repo = "~/.local/share/livery"
+description = "Personal fleet & workstation"
+
+[context.team]
+repo = "~/Workspace/team-livery"
+description = "Shared team environments & agents"
+```
+
+- When `contexts.toml` does not exist, Livery falls back transparently to the implicit `personal` context (`$LIVERY_HOME` / `~/.local/share/livery`).
+- Override per command with `liv -c team plan` or `LIVERY_CONTEXT=team`, switch persistently with `liv ctx use team`, or switch live in the `liv ui` top-bar dropdown (which cleanly stops previous Skillshare UI slots and resets caches).
+
+---
+
+## Upstream Catalog Sources (`[sources.<name>]`) & Locked Policies
+
+A personal control-plane repo can mount one or more read-only upstream repositories declaratively in `inventory.toml` so skills, MCP servers, hooks, plugins, agents, extras, prompt fragments, profiles, and launchers from both repositories compile into **one merged output** per target:
+
+```toml
+[sources.team]
+repo = "https://github.com/org/livery-team.git"   # or local path "~/Workspace/team-livery"
+branch = "main"                                    # optional, defaults to default branch
+locked = ["hook:org-security-*", "fragment:safety/*"]
+```
+
+- **Offline-first caching**: Local-path sources are read directly from disk. Remote Git URLs (and bare Git repos) are shallow-cloned into `$XDG_STATE_HOME/livery/sources/<name>` via `liv source sync`. `LoadRepo` never blocks on the network — uncached sources record a clear warning until synced.
+- **Precedence & `locked` enforcement**: Local repo items override unlocked upstream items with the same name. Items matching `[sources.<name>].locked` patterns (or marked `locked = true` in upstream metadata) always resolve from upstream, are automatically included during target compilation, and cause `liv check` to fail if the local repo attempts to override or remove them.
+- **Promote-to-upstream (`liv promote`)**: Promote a local skill, MCP server, hook, plugin, fragment, profile, or launcher into an upstream source via `liv promote team skill:my-tool`. Livery copies the item onto a clean feature branch (`livery/promote-<category>-<name>`) without ever mutating `main`, commits cleanly, and prints next-step push / `gh pr create` commands.
+
+---
+
 ## Two-Way Sync & Safety Guarantees
 
 1. **Git-Backed Host Baseline (`livery-base`)**: Every environment's `~/.local/share/livery/skillshare` directory is initialized as its own lightweight local Git repository. Whenever `liv sync` pushes compiled items to a host, it commits the clean state and advances the `livery-base` Git tag.

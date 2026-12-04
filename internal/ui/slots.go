@@ -161,6 +161,16 @@ func (m *SlotManager) StopAll() {
 	}
 }
 
+// SetRepoRoot stops all running slots and switches the SlotManager to a new control-plane repo root.
+func (m *SlotManager) SetRepoRoot(repoRoot string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range m.slots {
+		m.stopLocked(id)
+	}
+	m.repoRoot = repoRoot
+}
+
 func (m *SlotManager) InvalidateTarget(targetID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

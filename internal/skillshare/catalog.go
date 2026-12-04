@@ -102,19 +102,22 @@ type CatalogItem struct {
 	Description string         `json:"description,omitempty"`
 	Summary     string         `json:"summary,omitempty"`
 	Words       int            `json:"words,omitempty"`
+	Source      string         `json:"source,omitempty"`
+	Locked      bool           `json:"locked,omitempty"`
 	Raw         map[string]any `json:"-"`
 }
 
 type CatalogContents struct {
-	Dir       string         `json:"dir"`
-	Config    string         `json:"config"`
-	Skills    []RepoSkill    `json:"skills"`
-	Agents    []CatalogItem  `json:"agents"`
-	Extras    []CatalogItem  `json:"extras"`
-	MCP       []CatalogItem  `json:"mcp"`
-	Hooks     []CatalogItem  `json:"hooks"`
-	Plugins   []CatalogItem  `json:"plugins"`
-	RawConfig map[string]any `json:"-"`
+	Dir             string         `json:"dir"`
+	Config          string         `json:"config"`
+	Skills          []RepoSkill    `json:"skills"`
+	Agents          []CatalogItem  `json:"agents"`
+	Extras          []CatalogItem  `json:"extras"`
+	MCP             []CatalogItem  `json:"mcp"`
+	Hooks           []CatalogItem  `json:"hooks"`
+	Plugins         []CatalogItem  `json:"plugins"`
+	LockedConflicts []string       `json:"locked_conflicts,omitempty"`
+	RawConfig       map[string]any `json:"-"`
 }
 
 // EnsureCatalogInitialized ensures <dataHome>/catalog/skillshare exists as a clean standalone git repo
@@ -186,8 +189,189 @@ func runGit(dir string, args ...string) error {
 	return cmd.Run()
 }
 
-// LoadCatalog discovers all 6 stock skillshare library item categories from <dataHome>/catalog/skillshare/.
+func extractFrontmatterBool(md, field string) bool {
+	if !strings.HasPrefix(md, "---\n") && !strings.HasPrefix(md, "---\r\n") {
+		return false
+	}
+	rest := md[4:]
+	end := strings.Index(rest, "\n---")
+	if end == -1 {
+		return false
+	}
+	var fm map[string]any
+	if yaml.Unmarshal([]byte(rest[:end]), &fm) == nil && fm != nil {
+		b, _ := fm[field].(bool)
+		return b
+	}
+	return false
+}
+
+func skillDirLocked(dir, md string) bool {
+	if extractFrontmatterBool(md, "locked") {
+		return true
+	}
+	if m, err := model.LoadTOMLMap(filepath.Join(dir, "skill.toml")); err == nil {
+		if b, ok := m["locked"].(bool); ok && b {
+			return true
+		}
+	}
+	return false
+}
+
+func mapBoolField(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	b, _ := m[key].(bool)
+	return b
+}
+
+// LoadCatalog discovers all 6 stock skillshare library item categories from <dataHome>/catalog/skillshare/,
+// merging any read-only upstream [sources.*] declared in <dataHome>/inventory.toml.
 func LoadCatalog(dataHome string) *CatalogContents {
+	sources, _, err := model.LoadMountedSources(dataHome)
+	if err == nil && len(sources) > 0 {
+		return LoadCatalogWithSources(dataHome, sources)
+	}
+	return LoadCatalogLocal(dataHome)
+}
+
+// LoadCatalogForRepo loads the merged local + upstream skillshare catalog for an already-loaded Repo.
+func LoadCatalogForRepo(repo *model.Repo) *CatalogContents {
+	if repo == nil {
+		return &CatalogContents{}
+	}
+	if len(repo.Sources) == 0 {
+		return LoadCatalogLocal(repo.Root)
+	}
+	return LoadCatalogWithSources(repo.Root, repo.Sources)
+}
+
+// LoadCatalogWithSources merges upstream mounted sources (lower precedence unless locked)
+// with the active repo's local catalog (higher precedence unless upstream item is locked).
+func LoadCatalogWithSources(dataHome string, sources []*model.MountedSource) *CatalogContents {
+	localCat := LoadCatalogLocal(dataHome)
+	if len(sources) == 0 {
+		return localCat
+	}
+
+	out := &CatalogContents{
+		Dir:       localCat.Dir,
+		Config:    localCat.Config,
+		Skills:    []RepoSkill{},
+		Agents:    []CatalogItem{},
+		Extras:    []CatalogItem{},
+		MCP:       []CatalogItem{},
+		Hooks:     []CatalogItem{},
+		Plugins:   []CatalogItem{},
+		RawConfig: localCat.RawConfig,
+	}
+
+	skillsByName := map[string]RepoSkill{}
+	agentsByName := map[string]CatalogItem{}
+	extrasByName := map[string]CatalogItem{}
+	mcpByName := map[string]CatalogItem{}
+	hooksByName := map[string]CatalogItem{}
+	pluginsByName := map[string]CatalogItem{}
+
+	mergeItem := func(dst map[string]CatalogItem, it CatalogItem, sourceName string, lockedPatterns []string, lockCat string) {
+		it.Source = sourceName
+		if sourceName != "" {
+			it.Locked = it.Locked || model.MatchLockedPattern(lockedPatterns, lockCat, it.Name)
+		} else {
+			it.Locked = false
+		}
+		if cur, exists := dst[it.Name]; exists && cur.Locked {
+			if sourceName == "" {
+				out.LockedConflicts = append(out.LockedConflicts, fmt.Sprintf("catalog/skillshare: local %s:%s cannot override locked item from source %q", lockCat, it.Name, cur.Source))
+			}
+			return
+		}
+		dst[it.Name] = it
+	}
+
+	// 1. Upstream sources first (sorted order from repo.Sources)
+	for _, src := range sources {
+		if src == nil || !src.Available {
+			continue
+		}
+		upCat := LoadCatalogLocal(src.LocalPath)
+		for _, rs := range upCat.Skills {
+			rs.Source = src.Spec.Name
+			rs.Locked = rs.Locked || model.MatchLockedPattern(src.Locked, "skill", rs.Name)
+			if cur, exists := skillsByName[rs.Name]; exists && cur.Locked {
+				continue
+			}
+			skillsByName[rs.Name] = rs
+		}
+		for _, it := range upCat.Agents {
+			mergeItem(agentsByName, it, src.Spec.Name, src.Locked, "agent")
+		}
+		for _, it := range upCat.Extras {
+			mergeItem(extrasByName, it, src.Spec.Name, src.Locked, "extra")
+		}
+		for _, it := range upCat.MCP {
+			mergeItem(mcpByName, it, src.Spec.Name, src.Locked, "mcp")
+		}
+		for _, it := range upCat.Hooks {
+			mergeItem(hooksByName, it, src.Spec.Name, src.Locked, "hook")
+		}
+		for _, it := range upCat.Plugins {
+			mergeItem(pluginsByName, it, src.Spec.Name, src.Locked, "plugin")
+		}
+	}
+
+	// 2. Local repo overrides unlocked upstream items; locked upstream items win and record conflict
+	for _, rs := range localCat.Skills {
+		rs.Source = ""
+		rs.Locked = false
+		if cur, exists := skillsByName[rs.Name]; exists && cur.Locked {
+			out.LockedConflicts = append(out.LockedConflicts, fmt.Sprintf("catalog/skillshare: local skill:%s cannot override locked item from source %q", rs.Name, cur.Source))
+			continue
+		}
+		skillsByName[rs.Name] = rs
+	}
+	for _, it := range localCat.Agents {
+		mergeItem(agentsByName, it, "", nil, "agent")
+	}
+	for _, it := range localCat.Extras {
+		mergeItem(extrasByName, it, "", nil, "extra")
+	}
+	for _, it := range localCat.MCP {
+		mergeItem(mcpByName, it, "", nil, "mcp")
+	}
+	for _, it := range localCat.Hooks {
+		mergeItem(hooksByName, it, "", nil, "hook")
+	}
+	for _, it := range localCat.Plugins {
+		mergeItem(pluginsByName, it, "", nil, "plugin")
+	}
+
+	for _, rs := range skillsByName {
+		out.Skills = append(out.Skills, rs)
+	}
+	sort.Slice(out.Skills, func(i, j int) bool { return out.Skills[i].Name < out.Skills[j].Name })
+
+	collectSorted := func(m map[string]CatalogItem) []CatalogItem {
+		res := make([]CatalogItem, 0, len(m))
+		for _, it := range m {
+			res = append(res, it)
+		}
+		sort.Slice(res, func(i, j int) bool { return res[i].Name < res[j].Name })
+		return res
+	}
+	out.Agents = collectSorted(agentsByName)
+	out.Extras = collectSorted(extrasByName)
+	out.MCP = collectSorted(mcpByName)
+	out.Hooks = collectSorted(hooksByName)
+	out.Plugins = collectSorted(pluginsByName)
+	sort.Strings(out.LockedConflicts)
+	return out
+}
+
+// LoadCatalogLocal discovers all 6 stock skillshare library item categories from a single <dataHome>/catalog/skillshare/
+// without mounting upstream [sources.*].
+func LoadCatalogLocal(dataHome string) *CatalogContents {
 	dir := CatalogDir(dataHome)
 	cfgPath := filepath.Join(dir, "config.yaml")
 	cat := &CatalogContents{
@@ -225,6 +409,7 @@ func LoadCatalog(dataHome string) *CatalogContents {
 						Description: extractFrontmatterField(string(raw), "description"),
 						Bytes:       len(raw),
 						Words:       len(strings.Fields(string(raw))),
+						Locked:      skillDirLocked(p, string(raw)),
 					})
 					return filepath.SkipDir
 				}
@@ -251,6 +436,7 @@ func LoadCatalog(dataHome string) *CatalogContents {
 					Dir:         filepath.Join(agentsRoot, e.Name()),
 					Description: extractFrontmatterField(string(raw), "description"),
 					Words:       len(strings.Fields(string(raw))),
+					Locked:      extractFrontmatterBool(string(raw), "locked"),
 				})
 			} else if e.IsDir() {
 				cat.Agents = append(cat.Agents, CatalogItem{
@@ -294,6 +480,7 @@ func LoadCatalog(dataHome string) *CatalogContents {
 					Name:     name,
 					Category: "mcp",
 					Summary:  summary,
+					Locked:   mapBoolField(sm, "locked"),
 					Raw:      sm,
 				})
 			}
@@ -318,6 +505,7 @@ func LoadCatalog(dataHome string) *CatalogContents {
 					Name:        name,
 					Category:    "hooks",
 					Description: desc,
+					Locked:      mapBoolField(hm, "locked"),
 					Raw:         hm,
 				})
 			}
@@ -341,6 +529,7 @@ func LoadCatalog(dataHome string) *CatalogContents {
 				Name:     name,
 				Category: "extras",
 				Summary:  fmt.Sprint(em["mode"]),
+				Locked:   mapBoolField(em, "locked"),
 				Raw:      em,
 			})
 		}
@@ -381,6 +570,7 @@ func LoadCatalog(dataHome string) *CatalogContents {
 				Name:     name,
 				Category: "plugins",
 				Summary:  summarizePluginSpec(pm),
+				Locked:   mapBoolField(pm, "locked"),
 				Raw:      pm,
 			})
 		}
@@ -398,6 +588,7 @@ func LoadCatalog(dataHome string) *CatalogContents {
 				Name:     name,
 				Category: "plugins",
 				Summary:  summarizePluginSpec(pm),
+				Locked:   mapBoolField(pm, "locked"),
 				Raw:      pm,
 			})
 		}
@@ -592,24 +783,24 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		sroot = "~/.local/share/livery/skillshare"
 	}
 
-	// Selected skills from Catalog
+	// Selected skills from Catalog (always include locked upstream skills)
 	wantSkills := map[string]bool{}
 	for _, s := range enabled.Skills {
 		wantSkills[model.NormalizeSkillName(s)] = true
 	}
 	for _, rs := range cat.Skills {
-		if wantSkills[rs.Name] {
+		if wantSkills[rs.Name] || rs.Locked {
 			selectedSkills = append(selectedSkills, rs)
 		}
 	}
 
-	// Selected agents from Catalog
+	// Selected agents from Catalog (always include locked upstream agents)
 	wantAgents := map[string]bool{}
 	for _, a := range enabled.Agents {
 		wantAgents[a] = true
 	}
 	for _, ag := range cat.Agents {
-		if wantAgents[ag.Name] {
+		if wantAgents[ag.Name] || ag.Locked {
 			selectedAgents = append(selectedAgents, ag)
 		}
 	}
@@ -667,20 +858,22 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		doc["sources"].(map[string]any)["agents"] = sroot + "/agents"
 	}
 
-	// MCP servers: Catalog enabled + LocalMCP
+	// MCP servers: Catalog enabled (+ locked upstream) + LocalMCP (never overwriting locked upstream)
 	wantMCP := map[string]bool{}
 	for _, m := range enabled.MCP {
 		wantMCP[m] = true
 	}
+	lockedMCP := map[string]bool{}
 	mcpServers := map[string]any{}
 	for _, item := range cat.MCP {
-		if wantMCP[item.Name] && item.Raw != nil {
+		if (wantMCP[item.Name] || item.Locked) && item.Raw != nil {
 			cloned := deepCloneAny(item.Raw)
 			if home != "" {
 				cloned = substHome(cloned, home)
 			}
-			// Strip library-only `targets: []` placeholder so the host's top-level `mcp.targets` applies
+			// Strip library-only `targets: []` placeholder and livery `locked` metadata key
 			if cm, ok := cloned.(map[string]any); ok {
+				delete(cm, "locked")
 				if tgts, has := cm["targets"]; has {
 					switch tv := tgts.(type) {
 					case []any:
@@ -695,9 +888,15 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 				}
 			}
 			mcpServers[item.Name] = cloned
+			if item.Locked {
+				lockedMCP[item.Name] = true
+			}
 		}
 	}
 	for k, v := range ov.LocalMCP {
+		if lockedMCP[k] {
+			continue
+		}
 		cloned := deepCloneAny(v)
 		if home != "" {
 			cloned = substHome(cloned, home)
@@ -723,22 +922,32 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		}
 	}
 
-	// Hooks: Catalog enabled + LocalHooks
+	// Hooks: Catalog enabled (+ locked upstream) + LocalHooks (never overwriting locked upstream)
 	wantHooks := map[string]bool{}
 	for _, h := range enabled.Hooks {
 		wantHooks[h] = true
 	}
+	lockedHooks := map[string]bool{}
 	hookEntries := map[string]any{}
 	for _, item := range cat.Hooks {
-		if wantHooks[item.Name] && item.Raw != nil {
+		if (wantHooks[item.Name] || item.Locked) && item.Raw != nil {
 			cloned := deepCloneAny(item.Raw)
 			if home != "" {
 				cloned = substHome(cloned, home)
 			}
+			if hm, ok := cloned.(map[string]any); ok {
+				delete(hm, "locked")
+			}
 			hookEntries[item.Name] = cloned
+			if item.Locked {
+				lockedHooks[item.Name] = true
+			}
 		}
 	}
 	for k, v := range ov.LocalHooks {
+		if lockedHooks[k] {
+			continue
+		}
 		cloned := deepCloneAny(v)
 		if home != "" {
 			cloned = substHome(cloned, home)
@@ -749,15 +958,19 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		doc["hooks"] = map[string]any{"entries": hookEntries}
 	}
 
-	// Extras: Catalog enabled + LocalExtras
+	// Extras: Catalog enabled (+ locked upstream) + LocalExtras
 	wantExtras := map[string]bool{}
 	for _, e := range enabled.Extras {
 		wantExtras[e] = true
 	}
 	var extrasOut []any
 	for _, item := range cat.Extras {
-		if wantExtras[item.Name] && item.Raw != nil {
-			extrasOut = append(extrasOut, deepCloneAny(item.Raw))
+		if (wantExtras[item.Name] || item.Locked) && item.Raw != nil {
+			cloned := deepCloneAny(item.Raw)
+			if em, ok := cloned.(map[string]any); ok {
+				delete(em, "locked")
+			}
+			extrasOut = append(extrasOut, cloned)
 		}
 	}
 	for _, le := range ov.LocalExtras {
@@ -768,7 +981,7 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		doc["extras_source"] = sroot + "/extras"
 	}
 
-	// Plugins: Catalog enabled + LocalPlugins, emitted in skillshare v2 schema (plugins.version + plugins.packages)
+	// Plugins: Catalog enabled (+ locked upstream) + LocalPlugins, emitted in skillshare v2 schema
 	wantPlugins := map[string]bool{}
 	for _, p := range enabled.Plugins {
 		wantPlugins[p] = true
@@ -777,6 +990,7 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 	for _, tn := range tnames {
 		hostTargetSet[tn] = true
 	}
+	lockedPlugins := map[string]bool{}
 	pluginPkgs := map[string]any{}
 	compilePluginSpec := func(raw any) any {
 		cloned := deepCloneAny(raw)
@@ -787,6 +1001,7 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		if !ok {
 			return cloned
 		}
+		delete(pm, "locked")
 		// Keep bindings only for targets configured on this host; if catalog package has no bindings yet
 		// and has a non-npm source, bind to claude when claude is enabled on this host.
 		if bmap, ok := pm["bindings"].(map[string]any); ok && len(bmap) > 0 {
@@ -809,11 +1024,17 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 		return pm
 	}
 	for _, item := range cat.Plugins {
-		if wantPlugins[item.Name] && item.Raw != nil {
+		if (wantPlugins[item.Name] || item.Locked) && item.Raw != nil {
 			pluginPkgs[item.Name] = compilePluginSpec(item.Raw)
+			if item.Locked {
+				lockedPlugins[item.Name] = true
+			}
 		}
 	}
 	for k, v := range ov.LocalPlugins {
+		if lockedPlugins[k] {
+			continue
+		}
 		pluginPkgs[k] = compilePluginSpec(v)
 	}
 	if len(pluginPkgs) > 0 {

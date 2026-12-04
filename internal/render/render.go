@@ -211,9 +211,13 @@ func RenderSkillshareBundle(repo *model.Repo, t *model.Target, _, _, _ []string)
 			return nil, nil, err
 		}
 		names = append(names, rs.Name)
+		srcRef := "catalog/skillshare/skills/" + rs.RelPath
+		if rs.Source != "" {
+			srcRef = fmt.Sprintf("source:%s/catalog/skillshare/skills/%s", rs.Source, rs.RelPath)
+		}
 		items = append(items, &Item{
 			Kind: "tree", Path: sroot + "/skills/" + rs.RelPath,
-			Sources: []string{"catalog/skillshare/skills/" + rs.RelPath},
+			Sources: []string{srcRef},
 			Src:     rs.Dir,
 			Files:   files,
 			Role:    "skillshare-skill",
@@ -225,6 +229,10 @@ func RenderSkillshareBundle(repo *model.Repo, t *model.Target, _, _, _ []string)
 		if err != nil {
 			continue
 		}
+		srcRef := "catalog/skillshare/agents/" + ag.RelPath
+		if ag.Source != "" {
+			srcRef = fmt.Sprintf("source:%s/catalog/skillshare/agents/%s", ag.Source, ag.RelPath)
+		}
 		if st.IsDir() {
 			files, err := WalkTree(ag.Dir, nil)
 			if err != nil {
@@ -232,7 +240,7 @@ func RenderSkillshareBundle(repo *model.Repo, t *model.Target, _, _, _ []string)
 			}
 			items = append(items, &Item{
 				Kind: "tree", Path: sroot + "/agents/" + ag.RelPath,
-				Sources: []string{"catalog/skillshare/agents/" + ag.RelPath},
+				Sources: []string{srcRef},
 				Src:     ag.Dir,
 				Files:   files,
 				Role:    "skillshare-agent",
@@ -244,7 +252,7 @@ func RenderSkillshareBundle(repo *model.Repo, t *model.Target, _, _, _ []string)
 			}
 			items = append(items, &Item{
 				Kind: "file", Path: sroot + "/agents/" + ag.RelPath,
-				Sources: []string{"catalog/skillshare/agents/" + ag.RelPath},
+				Sources: []string{srcRef},
 				Content: b, Mode: "644", Role: "skillshare-agent",
 			})
 		}
@@ -311,15 +319,29 @@ func RenderOverlays(repo *model.Repo, t *model.Target) ([]*Item, error) {
 				Content: data, Mode: "644", Guard: root, Role: "overlay",
 			})
 		}
+		cat := skillshare.LoadCatalogForRepo(repo)
+		catSkillByName := map[string]skillshare.RepoSkill{}
+		for _, rs := range cat.Skills {
+			catSkillByName[rs.Name] = rs
+		}
 		for _, name := range ov.Skills {
 			src := filepath.Join(ov.Dir, "skills", name)
 			ref := srcID + "/skills/" + name
 			if _, err := os.Stat(src); os.IsNotExist(err) {
-				// Fall back to shared Catalog skill when assigned via Matrix!
-				catSrc := filepath.Join(skillshare.CatalogSkillsDir(repo.Root), name)
-				if _, cerr := os.Stat(catSrc); cerr == nil {
-					src = catSrc
-					ref = "catalog/skillshare/skills/" + name
+				// Fall back to merged Catalog skill (local + mounted upstream sources) when assigned via Matrix!
+				if rs, ok := catSkillByName[name]; ok && rs.Dir != "" {
+					src = rs.Dir
+					if rs.Source != "" {
+						ref = fmt.Sprintf("source:%s/catalog/skillshare/skills/%s", rs.Source, rs.RelPath)
+					} else {
+						ref = "catalog/skillshare/skills/" + rs.RelPath
+					}
+				} else {
+					catSrc := filepath.Join(skillshare.CatalogSkillsDir(repo.Root), name)
+					if _, cerr := os.Stat(catSrc); cerr == nil {
+						src = catSrc
+						ref = "catalog/skillshare/skills/" + name
+					}
 				}
 			}
 			files, err := WalkTree(src, map[string]bool{"skill.toml": true})
@@ -341,7 +363,6 @@ func RenderOverlays(repo *model.Repo, t *model.Target) ([]*Item, error) {
 			})
 		}
 		overlayMCPFiles := map[string]string{"claude": ".mcp.json", "codex": ".codex/config.toml"}
-		cat := skillshare.LoadCatalog(repo.Root)
 		catMCP := map[string]map[string]any{}
 		for _, cm := range cat.MCP {
 			catMCP[cm.Name] = cm.Raw
@@ -475,7 +496,11 @@ func RenderEntries(repo *model.Repo, t *model.Target, mcps, hooks []string) ([]*
 			if sc, ok := sp["script"].(string); ok && sc != "" {
 				dest := strings.TrimRight(t.HookRoot, "/") + "/" + sc
 				if _, exists := scripts[dest]; !exists {
-					b, err := os.ReadFile(filepath.Join(repo.Root, "hooks", "scripts", sc))
+					hookBase := filepath.Dir(h.Path)
+					if hookBase == "" || hookBase == "." {
+						hookBase = filepath.Join(repo.Root, "hooks")
+					}
+					b, err := os.ReadFile(filepath.Join(hookBase, "scripts", sc))
 					if err != nil {
 						return nil, err
 					}
@@ -599,6 +624,10 @@ func RenderLaunchers(repo *model.Repo, t *model.Target, launcherIDs []string) ([
 		}
 
 		// Bundle Codex models_json or OpenCode config_asset
+		launcherBase := filepath.Dir(spec.Path)
+		if launcherBase == "" || launcherBase == "." {
+			launcherBase = filepath.Join(repo.Root, "launchers")
+		}
 		if spec.Harness == "codex" {
 			if cc, ok := doc["codex"].(map[string]any); ok {
 				ccCopy := map[string]any{}
@@ -606,7 +635,7 @@ func RenderLaunchers(repo *model.Repo, t *model.Target, launcherIDs []string) ([
 					ccCopy[k] = v
 				}
 				if mj, ok := ccCopy["models_json"].(string); ok && mj != "" {
-					mb, err := os.ReadFile(filepath.Join(repo.Root, "launchers", mj))
+					mb, err := os.ReadFile(filepath.Join(launcherBase, mj))
 					if err != nil {
 						return nil, err
 					}
@@ -627,7 +656,7 @@ func RenderLaunchers(repo *model.Repo, t *model.Target, launcherIDs []string) ([
 					ocCopy[k] = v
 				}
 				if ca, ok := ocCopy["config_asset"].(string); ok && ca != "" {
-					cb, err := os.ReadFile(filepath.Join(repo.Root, "launchers", ca))
+					cb, err := os.ReadFile(filepath.Join(launcherBase, ca))
 					if err != nil {
 						return nil, err
 					}

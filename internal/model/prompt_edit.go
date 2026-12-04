@@ -280,6 +280,11 @@ func DeletePromptFragment(repoRoot, fragID string) error {
 	dest := filepath.Join(repoRoot, "prompts", "fragments", filepath.FromSlash(id)+".md")
 	origFrag, err := os.ReadFile(dest)
 	if err != nil {
+		if repo, rerr := LoadRepo(repoRoot); rerr == nil {
+			if f, ok := repo.Fragments[id]; ok && f.Source != "" {
+				return Errf("prompt fragment %q is mounted read-only from upstream source %q", id, f.Source)
+			}
+		}
 		return Errf("prompt fragment %q not found", id)
 	}
 
