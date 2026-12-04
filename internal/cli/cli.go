@@ -19,6 +19,7 @@ import (
 
 	"github.com/bowd/livery/internal/fleet"
 	"github.com/bowd/livery/internal/herdr"
+	"github.com/bowd/livery/internal/identity"
 	"github.com/bowd/livery/internal/launcher"
 	"github.com/bowd/livery/internal/model"
 	"github.com/bowd/livery/internal/remote"
@@ -70,6 +71,10 @@ func Run(args []string) int {
 		return 0
 	case "_remote":
 		return remote.RunAgentStdio()
+	case "hook":
+		return cmdHook(rest)
+	case "id":
+		return cmdID(rest)
 	case "ctx", "context":
 		return cmdCtx(rest)
 	case "source", "sources":
@@ -144,8 +149,15 @@ func printUsage() {
 	fmt.Print(`livery (liv) — declarative multi-host agent configuration & profile launcher
 
 Launch an agent profile (forwards all trailing arguments verbatim):
-  liv <harness> <profile> [args...]   e.g. liv claude gateway --dangerously-skip-permissions
+  liv <harness> [--role <r>] [profile] [args...]
+                                      e.g. liv claude --role builder
+                                      e.g. liv claude gateway --dangerously-skip-permissions
   liv <harness>                       list profiles (claude, codex, opencode, openclaw, agy)
+
+Identity & Hooks (in-session self-service & dynamic role/agent docs):
+  liv id [whoami|verify|meta|docs|handoff]
+                                      inspect verified identity, update agent meta, write handoff
+  liv hook <harness> <event>          harness hook entrypoint (session-start|user-prompt-submit|pre-invocation)
 
 Profiles, groups & onboarding:
   liv onboard [--apply]               guided setup & follow-up checklist
@@ -222,7 +234,7 @@ func cmdHarnessLaunch(harness string, args []string) int {
 			fmt.Fprintf(os.Stderr, "No %s profiles configured.\n", harness)
 			return 1
 		}
-		fmt.Printf("Available %s profiles (usage: liv %s <profile> [args...]):\n", harness, harness)
+		fmt.Printf("Available %s profiles (usage: liv %s [--role <r>] [profile] [args...]):\n", harness, harness)
 		for _, r := range rows {
 			sec := ""
 			if !r.SecretsOK {
@@ -236,14 +248,62 @@ func cmdHarnessLaunch(harness string, args []string) int {
 		}
 		return 0
 	}
-	profileName := args[0]
-	passArgs := args[1:]
-	spec, err := launcher.ResolveHarnessProfile(profiles, harness, profileName)
+
+	profileName, launchOpts, passArgs, err := parseHarnessLaunchArgs(profiles, harness, args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "liv:", err)
 		return 2
 	}
-	if err := launcher.ExecProfile(spec, passArgs, store); err != nil {
+
+	var spec map[string]any
+	resolvedProfile := ""
+	if profileName != "" {
+		spec, err = launcher.ResolveHarnessProfile(profiles, harness, profileName)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv:", err)
+			return 2
+		}
+		resolvedProfile = fmt.Sprint(spec["profile"])
+	} else {
+		if defSpec, ok := launcher.ResolveDefaultHarnessProfile(profiles, harness, optionalRepoRoot()); ok {
+			spec = defSpec
+			resolvedProfile = fmt.Sprint(spec["profile"])
+		}
+	}
+
+	// Mint a verifiable ephemeral identity for every `liv`-launched harness invocation.
+	// Plain ephemeral launches (zero roles/meta/docs) bind session_id silently without prompt noise;
+	// launches with `--role`, `--meta`, or `--doc` trigger dynamic hook injection automatically.
+	cwd, _ := os.Getwd()
+	idStore := identity.NewStore("")
+	rec, rawToken, err := idStore.Mint(identity.MintOptions{
+		Kind:     "ephemeral",
+		Roles:    launchOpts.Roles,
+		Harness:  harness,
+		Profile:  resolvedProfile,
+		CWD:      cwd,
+		DocPaths: launchOpts.DocPaths,
+		Meta:     launchOpts.Meta,
+		RootPID:  os.Getpid(),
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "liv: identity mint:", err)
+		return 1
+	}
+	identity.SyncHerdrLaunchLabels(rec)
+	idEnv := map[string]string{
+		identity.EnvIdentityID:    rec.ID,
+		identity.EnvIdentityToken: rawToken,
+	}
+
+	if spec != nil {
+		if err := launcher.ExecProfileWithEnv(spec, passArgs, store, idEnv); err != nil {
+			fmt.Fprintln(os.Stderr, "liv:", err)
+			return 1
+		}
+		return 0
+	}
+	if err := launcher.ExecDirectHarness(harness, passArgs, idEnv); err != nil {
 		fmt.Fprintln(os.Stderr, "liv:", err)
 		return 1
 	}
@@ -383,20 +443,63 @@ func cmdDryRun(args []string) int {
 		fmt.Fprintln(os.Stderr, "liv:", err)
 		return 1
 	}
-	spec, rest, err := resolveProfileArgs(profiles, args)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 2
+	var spec map[string]any
+	var rest []string
+	var launchOpts harnessLaunchOpts
+	var harness string
+	if len(args) > 0 {
+		h := args[0]
+		if h == "antigravity" {
+			h = "agy"
+		}
+		if _, isHarness := launcher.Drivers[h]; isHarness {
+			harness = h
+			pName, opts, pass, perr := parseHarnessLaunchArgs(profiles, h, args[1:])
+			if perr != nil {
+				fmt.Fprintln(os.Stderr, "liv:", perr)
+				return 2
+			}
+			launchOpts = opts
+			rest = pass
+			if pName != "" {
+				spec, err = launcher.ResolveHarnessProfile(profiles, h, pName)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "liv:", err)
+					return 2
+				}
+			} else if defSpec, ok := launcher.ResolveDefaultHarnessProfile(profiles, h, optionalRepoRoot()); ok {
+				spec = defSpec
+			}
+		}
 	}
-	if len(rest) > 0 && rest[0] == "--" {
-		rest = rest[1:]
+	if spec == nil && harness == "" {
+		spec, rest, err = resolveProfileArgs(profiles, args)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv:", err)
+			return 2
+		}
+		if len(rest) > 0 && rest[0] == "--" {
+			rest = rest[1:]
+		}
+		harness = fmt.Sprint(spec["harness"])
 	}
-	h := fmt.Sprint(spec["harness"])
-	drv := launcher.Drivers[h]
-	plan, err := drv.BuildPlan(spec, rest, launcher.EnvMap(), true)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "liv:", err)
-		return 1
+
+	drv := launcher.Drivers[harness]
+	var plan *launcher.LaunchPlan
+	if spec != nil {
+		plan, err = drv.BuildPlan(spec, rest, launcher.EnvMap(), true)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "liv:", err)
+			return 1
+		}
+	} else {
+		bin := launcher.TryResolveBinary(drv.DefaultBinary(), launcher.EnvMap())
+		plan = &launcher.LaunchPlan{
+			Harness: harness,
+			Binary:  bin,
+			Argv:    append([]string{bin}, rest...),
+			EnvSet:  map[string]string{},
+		}
 	}
 	secStatus := map[string]string{}
 	for k, ref := range plan.EnvSecretRefs {
@@ -414,6 +517,26 @@ func cmdDryRun(args []string) int {
 		"env_secrets": secStatus,
 		"home":        plan.HomeInfo,
 		"notes":       plan.Notes,
+	}
+	if launchOpts.hasIdentityFlags() {
+		cwd, _ := os.Getwd()
+		previewRec := &identity.Record{
+			ID:       "eph_<preview>",
+			Kind:     "ephemeral",
+			Roles:    launchOpts.Roles,
+			Harness:  harness,
+			Profile:  plan.ProfileName,
+			CWD:      cwd,
+			DocPaths: launchOpts.DocPaths,
+			Meta:     launchOpts.Meta,
+		}
+		out["identity"] = map[string]any{
+			"kind":      "ephemeral",
+			"roles":     launchOpts.Roles,
+			"meta":      launchOpts.Meta,
+			"doc_paths": launchOpts.DocPaths,
+			"docs":      identity.DiscoverDocs(previewRec, cwd, optionalRepoRoot()),
+		}
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

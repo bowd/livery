@@ -327,8 +327,66 @@ func AssembleEnv(plan *LaunchPlan, callerEnv map[string]string, store *secrets.S
 	return out, nil
 }
 
+// ResolveDefaultHarnessProfile selects the default profile for a harness when the user omits `<profile>`
+// (e.g. `liv claude --role builder`), following priority:
+//  1. Local target's `herdr_default_launchers[harness]` in inventory.toml
+//  2. Profile with `herdr.default_for_harness = true` (or `herdr.override_default = true`)
+//  3. Profile named `default`
+//  4. Sole configured profile for that harness
+func ResolveDefaultHarnessProfile(profiles map[string]map[string]any, harness, repoRoot string) (map[string]any, bool) {
+	if repoRoot != "" {
+		if repo, err := model.LoadRepo(repoRoot); err == nil && repo != nil {
+			for _, t := range repo.Targets {
+				if t.IsLocal() {
+					if want := strings.TrimSpace(t.HerdrDefaultLaunchers[harness]); want != "" {
+						if spec, err := ResolveHarnessProfile(profiles, harness, want); err == nil {
+							return spec, true
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+
+	var forHarness []map[string]any
+	for _, spec := range profiles {
+		if strVal(spec, "harness", "") == harness {
+			forHarness = append(forHarness, spec)
+		}
+	}
+	sort.Slice(forHarness, func(i, j int) bool {
+		return strVal(forHarness[i], "id", "") < strVal(forHarness[j], "id", "")
+	})
+	for _, spec := range forHarness {
+		if hcfg, ok := spec["herdr"].(map[string]any); ok {
+			if def, _ := hcfg["default_for_harness"].(bool); def {
+				return spec, true
+			}
+			if def, _ := hcfg["override_default"].(bool); def {
+				return spec, true
+			}
+		}
+	}
+	for _, spec := range forHarness {
+		if strVal(spec, "profile", "") == "default" {
+			return spec, true
+		}
+	}
+	if len(forHarness) == 1 {
+		return forHarness[0], true
+	}
+	return nil, false
+}
+
 // ExecProfile replaces the current process with the configured harness (clean TTY & signal handling!).
 func ExecProfile(spec map[string]any, userArgs []string, store *secrets.Store) error {
+	return ExecProfileWithEnv(spec, userArgs, store, nil)
+}
+
+// ExecProfileWithEnv replaces the current process with the configured harness, injecting extraEnv
+// into plan.EnvSet (NOT EnvSecretRefs so Codex shell_environment_policy preserves identity env vars).
+func ExecProfileWithEnv(spec map[string]any, userArgs []string, store *secrets.Store, extraEnv map[string]string) error {
 	h := strVal(spec, "harness", "")
 	drv, ok := Drivers[h]
 	if !ok {
@@ -349,7 +407,39 @@ func ExecProfile(spec map[string]any, userArgs []string, store *secrets.Store) e
 	if err != nil {
 		return err
 	}
+	if len(extraEnv) > 0 {
+		if plan.EnvSet == nil {
+			plan.EnvSet = map[string]string{}
+		}
+		for k, v := range extraEnv {
+			plan.EnvSet[k] = v
+		}
+	}
 	envSlice, err := AssembleEnv(plan, callerEnv, store)
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(plan.Binary, plan.Argv, envSlice)
+}
+
+// ExecDirectHarness runs the harness binary directly (no launcher profile) with extraEnv injected.
+func ExecDirectHarness(harness string, userArgs []string, extraEnv map[string]string) error {
+	drv, ok := Drivers[harness]
+	if !ok {
+		return fmt.Errorf("unsupported harness %q", harness)
+	}
+	callerEnv := EnvMap()
+	bin, err := ResolveBinary(drv.DefaultBinary(), callerEnv)
+	if err != nil {
+		return err
+	}
+	plan := &LaunchPlan{
+		Harness: harness,
+		Binary:  bin,
+		Argv:    append([]string{bin}, userArgs...),
+		EnvSet:  extraEnv,
+	}
+	envSlice, err := AssembleEnv(plan, callerEnv, nil)
 	if err != nil {
 		return err
 	}

@@ -7,26 +7,46 @@ Livery ships as a single static binary: `liv`.
 ## Direct Harness Launching
 
 ```bash
-liv <harness> <profile> [args...]
+liv <harness> [--role <role>[,<role>...]] [--meta <k=v>] [--doc <path>] [profile] [args...]
 liv <harness>
 liv run <id-or-harness/profile> [--] [args...]
 ```
 
-- Supported harnesses: `claude`, `codex`, `opencode`, `openclaw`, `agy`.
-- **Zero flag interception after `<profile>`**: every trailing flag and positional argument is passed verbatim to the underlying harness via `execve`.
-- Calling `liv <harness>` with no profile lists all configured profiles for that harness along with auth mode, home mode, and secret readiness.
+- Supported harnesses: `claude`, `codex`, `opencode`, `openclaw`, `agy` (alias `antigravity`).
+- **Verifiable invocation identity**: every `liv`-launched harness receives `LIVERY_IDENTITY_ID` + a 256-bit `LIVERY_IDENTITY_TOKEN` (only `token_sha256` is stored `0600` under `$XDG_STATE_HOME/livery/identities/`).
+- **Default profile resolution**: when `<profile>` is omitted (e.g. `liv claude --role builder`), Livery selects the default profile for that harness (`herdr_default_launchers`, `herdr.default_for_harness = true`, `default`, or sole profile; falls back to the raw harness binary if none exist).
+- **Verbatim passthrough**: Livery stops parsing pre-flags at `--` or the first unrecognized flag/argument and passes all remaining arguments verbatim via `execve`.
+- Calling `liv <harness>` with no arguments lists all configured profiles for that harness along with auth mode, home mode, and secret readiness.
 
 Examples:
 
 ```bash
 liv claude                                            # List Claude profiles
+liv claude --role builder                             # Launch default Claude profile with dynamic builder role docs
+liv claude gateway --role builder,reviewer            # Explicit profile + multiple roles
 liv claude gateway --dangerously-skip-permissions     # Launch gateway profile
 liv claude personal --resume                          # Launch personal Max profile
+liv codex --role reviewer --model o3                  # Launch default Codex profile with reviewer role
 liv codex zai --full-auto                             # Launch Codex custom provider
-liv dry-run claude gateway --permission-mode plan     # Inspect resolved argv, env & home JSON
+liv dry-run claude --role builder                     # Inspect resolved argv, env, home & discovered role docs
 liv show claude gateway                               # Show profile metadata & secret status
 liv login claude personal                             # Run interactive OAuth login inside profile home
 ```
+
+---
+
+## Identity & Dynamic Hook Injection
+
+| Command | Description |
+|---|---|
+| `liv id [whoami] [--json]` | Inspect the current session's verified identity (`id`, `kind`, `agent`, `roles`, `harness`, `session_id`, `meta`, and discovered docs). Fails closed (exit `3`) outside a verified identity. |
+| `liv id verify [--json]` | Exit `0` if running inside a verified Livery identity (token hash + PID ancestry + Herdr terminal binding), exit `3` otherwise. |
+| `liv id meta get [key] [--json]` | Read one agent-controlled metadata key or the full `meta` map. |
+| `liv id meta set <key> <val> [--json-val]` | Set agent-controlled metadata (e.g. `hyphae.handle`, `hyphae.tags`, `status`). Rejects operator-controlled keys (`name`, `roles`, `harness`, etc.) and secret literals, invalidates hook dedup cache, and syncs Herdr terminal labels (`hc label`). |
+| `liv id meta unset <key>` | Remove an agent-controlled metadata key and clear its Herdr terminal label. |
+| `liv id docs [--json]` | List dynamically resolved role/agent markdown docs (`docs/roles/{role}.md`, `docs/agents/{role}.md`, `roles/{role}.md`, `agents/{role}.md`, `docs/agents/{name}.md`, `agents/{name}.md`, explicit `--doc`, and Livery fallbacks). |
+| `liv id handoff <write\|show\|clear>` | Write (`--file` / `--stdin`), display (`--last`), or clear a one-shot handoff note injected on the next session rollover. |
+| `liv hook <claude\|codex\|agy\|opencode> <session-start\|user-prompt-submit\|pre-invocation>` | Ultra-fast hook entrypoint (`{}` no-op when unmanaged). Verifies identity, binds `session_id`, and injects dynamic role/agent docs on `SessionStart` (including compaction/resume) and SHA-256-deduped `UserPromptSubmit`/`PreInvocation`. |
 
 ---
 
