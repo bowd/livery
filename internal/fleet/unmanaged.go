@@ -453,6 +453,14 @@ func InspectHostUnmanaged(repo *model.Repo, t *model.Target) UnmanagedReport {
 	for _, raw := range ov.LocalHooks {
 		collectHookCmds(raw)
 	}
+	// Recognize Livery's own runtime identity hooks (controlled by target `sync_identity_hooks`)
+	// so they are never flagged as unmanaged hooks on the host.
+	if t.SyncIdentityHooks && t.SkillshareManageHooks && !t.ExternalHook(skillshare.BuiltinIdentityHookName) {
+		managedHooks[skillshare.BuiltinIdentityHookName] = true
+		if builtIn := skillshare.BuildIdentitySkillshareHook(t, []string{"claude", "codex"}, pr.home); builtIn != nil {
+			collectHookCmds(builtIn)
+		}
+	}
 
 	// 1. Skills (deduplicated across harnesses)
 	type aggSkill struct {
@@ -643,6 +651,9 @@ func InspectHostUnmanaged(repo *model.Repo, t *model.Target) UnmanagedReport {
 			if managedHooks[canonName] || managedHooks[ph.Name] {
 				continue
 			}
+			if tgt == "opencode" && t.SyncIdentityHooks && (ph.Name == "livery" || canonName == "livery") {
+				continue
+			}
 			cmds := extractHookCommands(ph.Entry, pr.home)
 			var unmgCmds []string
 			for _, c := range cmds {
@@ -713,6 +724,9 @@ func InspectHostUnmanaged(repo *model.Repo, t *model.Target) UnmanagedReport {
 			continue
 		}
 		for _, rawName := range ug.Names {
+			if ug.Target == "opencode" && t.SyncIdentityHooks && (rawName == "livery.ts" || rawName == "livery") {
+				continue
+			}
 			entryName := ug.Target + "-" + rawName
 			if managedHooks[entryName] || hookAgg[entryName] != nil {
 				continue

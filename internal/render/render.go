@@ -889,23 +889,10 @@ export default LiveryPlugin;
 }
 
 // RenderIdentityHooks emits native hook/plugin files for Antigravity (`agy`) and OpenCode
-// on targets that have `hook:livery-identity` enabled via Matrix or Profile (and have those
-// harnesses enabled). Claude & Codex hooks are wired via `CompileEnvSkillshareConfig` into
-// stock skillshare's hooks.entries under the same `livery-identity` hook toggle.
-func RenderIdentityHooks(repo *model.Repo, t *model.Target, launcherIDs, hooks []string) ([]*Item, error) {
-	if t == nil || t.ExternalHook(skillshare.BuiltinIdentityHookName) {
-		return nil, nil
-	}
-	enabled := sliceHas(hooks, skillshare.BuiltinIdentityHookName)
-	if !enabled {
-		for _, h := range skillshare.LoadCatalogForRepo(repo).Hooks {
-			if h.Name == skillshare.BuiltinIdentityHookName && h.Locked {
-				enabled = true
-				break
-			}
-		}
-	}
-	if !enabled {
+// when target `sync_identity_hooks` is enabled and those harnesses are configured on the host.
+// (Claude & Codex hooks are wired via `CompileEnvSkillshareConfig` under the same integration toggle.)
+func RenderIdentityHooks(repo *model.Repo, t *model.Target, launcherIDs []string) ([]*Item, error) {
+	if t == nil || !t.SyncIdentityHooks || !t.SkillshareManageHooks || t.ExternalHook(skillshare.BuiltinIdentityHookName) {
 		return nil, nil
 	}
 	wantAGY := false
@@ -1021,7 +1008,7 @@ func RenderTarget(repo *model.Repo, t *model.Target) (*Rendered, error) {
 	if err != nil {
 		return nil, err
 	}
-	idHookItems, err := RenderIdentityHooks(repo, t, launchers, hooks)
+	idHookItems, err := RenderIdentityHooks(repo, t, launchers)
 	if err != nil {
 		return nil, err
 	}

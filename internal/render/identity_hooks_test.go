@@ -43,38 +43,22 @@ skillshare_manage_hooks = true
 		t.Fatalf("LoadRepo: %v", err)
 	}
 
-	// 1. Built-in livery-identity hook is always surfaced in the Catalog even before config.yaml exists
+	// 1. Livery identity hooks are a runtime integration (NOT a Catalog/Matrix hook item)
 	cat := skillshare.LoadCatalogForRepo(repo)
-	foundBuiltin := false
 	for _, h := range cat.Hooks {
-		if h.Name == skillshare.BuiltinIdentityHookName && h.Source == "builtin" {
-			foundBuiltin = true
+		if h.Name == skillshare.BuiltinIdentityHookName {
+			t.Fatalf("expected %q omitted from Catalog hooks, got %+v", skillshare.BuiltinIdentityHookName, cat.Hooks)
 		}
 	}
-	if !foundBuiltin {
-		t.Fatalf("expected built-in %q in LoadCatalogForRepo().Hooks, got %+v", skillshare.BuiltinIdentityHookName, cat.Hooks)
-	}
 
-	// 2. Without hook:livery-identity assigned on the target, nothing is silently injected
+	// 2. sync_identity_hooks defaults to true -> wires all 4 harnesses + agents/*.toml
 	tgt := repo.Targets[0]
-	rendUnassigned, err := RenderTarget(repo, tgt)
-	if err != nil {
-		t.Fatalf("RenderTarget unassigned: %v", err)
+	if !tgt.SyncIdentityHooks {
+		t.Fatalf("expected SyncIdentityHooks default true")
 	}
-	for _, it := range rendUnassigned.Items {
-		if it.Role == "identity-hook" {
-			t.Fatalf("expected no identity hooks when unassigned, found %s", it.Path)
-		}
-		if it.Role == "skillshare-config" && strings.Contains(string(it.Content), "livery-identity") {
-			t.Fatalf("expected no silent livery-identity injection in skillshare config when unassigned:\n%s", it.Content)
-		}
-	}
-
-	// 3. Enabling hook:livery-identity (via Matrix/target.Add) wires all 4 harnesses + agents/*.toml
-	tgt.Add = []string{"hook:livery-identity"}
 	rend, err := RenderTarget(repo, tgt)
 	if err != nil {
-		t.Fatalf("RenderTarget enabled: %v", err)
+		t.Fatalf("RenderTarget: %v", err)
 	}
 	FinalizeSkillshareConfig(repo, tgt, rend.Items, "/home/dev")
 	FinalizeIdentityHooks(rend.Items, "/home/dev")
@@ -121,45 +105,18 @@ skillshare_manage_hooks = true
 		t.Fatalf("unexpected OpenCode plugin item: %+v", ocPlugin)
 	}
 
-	// 4. Materializing into catalog/skillshare/config.yaml turns it into a real editable catalog hook
-	if _, err := skillshare.EnsureCatalogIdentityHook(root); err != nil {
-		t.Fatalf("EnsureCatalogIdentityHook: %v", err)
-	}
-	catAfter := skillshare.LoadCatalogForRepo(repo)
-	foundLocal := false
-	for _, h := range catAfter.Hooks {
-		if h.Name == skillshare.BuiltinIdentityHookName && h.Source == "" {
-			foundLocal = true
-		}
-	}
-	if !foundLocal {
-		t.Fatalf("expected materialized local %q in catalog, got %+v", skillshare.BuiltinIdentityHookName, catAfter.Hooks)
-	}
-	rendMat, err := RenderTarget(repo, tgt)
+	// 3. Toggling sync_identity_hooks = false cleanly disables all 4 harnesses
+	tgt.SyncIdentityHooks = false
+	rendOff, err := RenderTarget(repo, tgt)
 	if err != nil {
-		t.Fatalf("RenderTarget materialized: %v", err)
+		t.Fatalf("RenderTarget disabled: %v", err)
 	}
-	FinalizeSkillshareConfig(repo, tgt, rendMat.Items, "/home/dev")
-	for _, it := range rendMat.Items {
-		if it.Role == "skillshare-config" {
-			if !strings.Contains(string(it.Content), "/home/dev/.local/bin/liv hook claude session-start") {
-				t.Fatalf("expected materialized catalog hook compiled with resolved home:\n%s", it.Content)
-			}
-		}
-	}
-
-	// 5. Removing hook:livery-identity cleanly disables all 4 harnesses
-	tgt.Remove = []string{"hook:livery-identity"}
-	rendOptOut, err := RenderTarget(repo, tgt)
-	if err != nil {
-		t.Fatalf("RenderTarget opt-out: %v", err)
-	}
-	for _, it := range rendOptOut.Items {
+	for _, it := range rendOff.Items {
 		if it.Role == "identity-hook" {
-			t.Fatalf("expected identity hooks opted out, found %s", it.Path)
+			t.Fatalf("expected identity hooks disabled, found %s", it.Path)
 		}
 		if it.Role == "skillshare-config" && strings.Contains(string(it.Content), "livery-identity") {
-			t.Fatalf("expected livery-identity omitted from skillshare config on opt-out")
+			t.Fatalf("expected livery-identity omitted from skillshare config when sync_identity_hooks=false")
 		}
 	}
 }

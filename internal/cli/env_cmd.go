@@ -52,6 +52,7 @@ Options:
   --default-launcher <h=id,...|none|inherit> herdr_default_launchers (e.g. claude=claude-gateway,codex=codex-gateway)
   --install-harnesses <true|false>           auto-install configured harnesses on bootstrap
   --emit-shims <true|false>                  install ~/.local/bin launcher shims
+  --sync-identity-hooks <true|false>         wire Livery identity & dynamic role/agent doc hooks
   --sync-herdr-programs <true|false>         sync Herdr programs.json
   --sync-herdr-templates <true|false>        sync Herdr templates/*.md
   --sync-t3-providers <true|false>           sync T3 Code provider instances
@@ -490,6 +491,7 @@ func cmdEnvShow(args []string) int {
 		"herdr_launchers_explicit": launchersExplicit,
 		"install_harnesses":        t.InstallHarnesses,
 		"emit_shims":               t.EmitShims,
+		"sync_identity_hooks":      t.SyncIdentityHooks,
 		"sync_herdr_programs":      t.SyncHerdrPrograms,
 		"sync_herdr_templates":     t.SyncHerdrTemplates,
 		"sync_t3_providers":        t.SyncT3Providers,
@@ -549,8 +551,8 @@ func cmdEnvShow(args []string) int {
 		}
 		fmt.Printf("default launchers    : %s (%s)\n", strings.Join(pairs, ", "), src)
 	}
-	fmt.Printf("integrations         : install_harnesses=%v  herdr_programs=%v  herdr_templates=%v  t3=%v  shims=%v\n",
-		t.InstallHarnesses, t.SyncHerdrPrograms, t.SyncHerdrTemplates, t.SyncT3Providers, t.EmitShims)
+	fmt.Printf("integrations         : identity_hooks=%v  install_harnesses=%v  herdr_programs=%v  herdr_templates=%v  t3=%v  shims=%v\n",
+		t.SyncIdentityHooks, t.InstallHarnesses, t.SyncHerdrPrograms, t.SyncHerdrTemplates, t.SyncT3Providers, t.EmitShims)
 	fmt.Printf("assigned             : %d skills, %d mcp, %d hooks, %d prompts, %d launchers\n",
 		len(skills), len(mcps), len(hooks), len(prompts), len(launchers))
 	return 0
@@ -730,7 +732,7 @@ func cmdEnvEdit(args []string) int {
 				}
 				patch["herdr_default_launchers"] = cur
 			}
-		case "install-harnesses", "emit-shims", "sync-herdr-programs", "sync-herdr-templates", "sync-t3-providers":
+		case "install-harnesses", "emit-shims", "sync-identity-hooks", "sync-herdr-programs", "sync-herdr-templates", "sync-t3-providers":
 			v, ok := getVal()
 			if !ok {
 				return 2

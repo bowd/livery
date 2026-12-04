@@ -352,6 +352,7 @@ func (r *Repo) loadInventory() error {
 			InstallLauncherCLI:    asBool(tm, "install_launcher_cli", asBool(d, "install_launcher_cli", false)),
 			InstallHarnesses:      asBool(tm, "install_harnesses", asBool(d, "install_harnesses", false)),
 			EmitShims:             asBool(tm, "emit_shims", asBool(d, "emit_shims", false)),
+			SyncIdentityHooks:     asBool(tm, "sync_identity_hooks", asBool(d, "sync_identity_hooks", true)),
 			SyncHerdrMod:          asBool(tm, "sync_herdr_mod", asBool(d, "sync_herdr_mod", false)),
 			SyncHerdrPrograms:     asBool(tm, "sync_herdr_programs", asBool(d, "sync_herdr_programs", false)),
 			HerdrProgramsFile:     asString(tm, "herdr_programs_file", asString(d, "herdr_programs_file", "~/.config/herdr-app/programs.json")),

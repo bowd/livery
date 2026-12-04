@@ -1058,6 +1058,7 @@ func (s *Server) buildBundleJSON(repo *model.Repo, t *model.Target) (map[string]
 			"remove":                          nonNilStrings(t.Remove),
 			"install_harnesses":               t.InstallHarnesses,
 			"emit_shims":                      t.EmitShims,
+			"sync_identity_hooks":             t.SyncIdentityHooks,
 			"sync_herdr_programs":             t.SyncHerdrPrograms,
 			"sync_herdr_templates":            t.SyncHerdrTemplates,
 			"sync_t3_providers":               t.SyncT3Providers,

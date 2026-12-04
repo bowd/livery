@@ -65,6 +65,7 @@ type Target struct {
 	InstallLauncherCLI bool
 	InstallHarnesses   bool
 	EmitShims          bool // default false in Livery (`liv <harness> <profile>` replaces per-profile shims)
+	SyncIdentityHooks  bool // default true: wire Livery identity & dynamic role/agent doc hooks across harnesses
 
 	// Optional Herdr & T3 Code integration
 	SyncHerdrMod          bool

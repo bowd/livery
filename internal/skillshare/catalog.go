@@ -137,11 +137,6 @@ func EnsureCatalogInitialized(dataHome string) error {
 			"sources":       map[string]any{"skills": filepath.Join(dir, "skills")},
 			"extras_source": filepath.Join(dir, "extras"),
 			"targets":       map[string]any{},
-			"hooks": map[string]any{
-				"entries": map[string]any{
-					BuiltinIdentityHookName: BuiltinIdentityHookSpec(),
-				},
-			},
 		}
 		b, err := encodeYAML(doc)
 		if err != nil {
@@ -238,7 +233,7 @@ func LoadCatalog(dataHome string) *CatalogContents {
 	if err == nil && len(sources) > 0 {
 		return LoadCatalogWithSources(dataHome, sources)
 	}
-	return ensureBuiltinCatalogItems(LoadCatalogLocal(dataHome))
+	return LoadCatalogLocal(dataHome)
 }
 
 // LoadCatalogForRepo loads the merged local + upstream skillshare catalog for an already-loaded Repo.
@@ -247,7 +242,7 @@ func LoadCatalogForRepo(repo *model.Repo) *CatalogContents {
 		return &CatalogContents{}
 	}
 	if len(repo.Sources) == 0 {
-		return ensureBuiltinCatalogItems(LoadCatalogLocal(repo.Root))
+		return LoadCatalogLocal(repo.Root)
 	}
 	return LoadCatalogWithSources(repo.Root, repo.Sources)
 }
@@ -257,7 +252,7 @@ func LoadCatalogForRepo(repo *model.Repo) *CatalogContents {
 func LoadCatalogWithSources(dataHome string, sources []*model.MountedSource) *CatalogContents {
 	localCat := LoadCatalogLocal(dataHome)
 	if len(sources) == 0 {
-		return ensureBuiltinCatalogItems(localCat)
+		return localCat
 	}
 
 	out := &CatalogContents{
@@ -371,7 +366,7 @@ func LoadCatalogWithSources(dataHome string, sources []*model.MountedSource) *Ca
 	out.Hooks = collectSorted(hooksByName)
 	out.Plugins = collectSorted(pluginsByName)
 	sort.Strings(out.LockedConflicts)
-	return ensureBuiltinCatalogItems(out)
+	return out
 }
 
 // LoadCatalogLocal discovers all 6 stock skillshare library item categories from a single <dataHome>/catalog/skillshare/
@@ -932,52 +927,16 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 	for _, h := range enabled.Hooks {
 		wantHooks[h] = true
 	}
-	hostHookTargets := map[string]bool{}
-	for _, tn := range tnames {
-		canon := tn
-		if a, ok := HookAliases[tn]; ok {
-			canon = a
-		}
-		hostHookTargets[canon] = true
-		hostHookTargets[tn] = true
-	}
 	lockedHooks := map[string]bool{}
 	hookEntries := map[string]any{}
 	for _, item := range cat.Hooks {
 		if (wantHooks[item.Name] || item.Locked) && item.Raw != nil {
-			if item.Name == BuiltinIdentityHookName && t.ExternalHook(BuiltinIdentityHookName) {
-				continue
-			}
-			if item.Name == BuiltinIdentityHookName && item.Source == "builtin" {
-				if builtIn := buildLiveryIdentitySkillshareHook(t, tnames, home); builtIn != nil {
-					hookEntries[item.Name] = builtIn
-				}
-				continue
-			}
 			cloned := deepCloneAny(item.Raw)
 			if home != "" {
 				cloned = substHome(cloned, home)
 			}
 			if hm, ok := cloned.(map[string]any); ok {
 				delete(hm, "locked")
-				if item.Name == BuiltinIdentityHookName {
-					if bmap, ok := hm["bindings"].(map[string]any); ok {
-						filtered := map[string]any{}
-						for bt, bv := range bmap {
-							canon := bt
-							if a, ok := HookAliases[bt]; ok {
-								canon = a
-							}
-							if hostHookTargets[bt] || hostHookTargets[canon] {
-								filtered[bt] = bv
-							}
-						}
-						if len(filtered) == 0 {
-							continue
-						}
-						hm["bindings"] = filtered
-					}
-				}
 			}
 			hookEntries[item.Name] = cloned
 			if item.Locked {
@@ -994,6 +953,14 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 			cloned = substHome(cloned, home)
 		}
 		hookEntries[k] = cloned
+	}
+	// Livery runtime integration: identity & dynamic role/agent doc hooks (controlled by target `sync_identity_hooks`)
+	if t.SyncIdentityHooks && t.SkillshareManageHooks && !t.ExternalHook(BuiltinIdentityHookName) {
+		if _, exists := hookEntries[BuiltinIdentityHookName]; !exists {
+			if builtIn := BuildIdentitySkillshareHook(t, tnames, home); builtIn != nil {
+				hookEntries[BuiltinIdentityHookName] = builtIn
+			}
+		}
 	}
 	if len(hookEntries) > 0 {
 		doc["hooks"] = map[string]any{"entries": hookEntries}
@@ -1112,145 +1079,12 @@ func CompileEnvSkillshareConfig(dataHome string, t *model.Target, enabled EnvEna
 	return cfgBytes, selectedSkills, selectedAgents, nil
 }
 
-// BuiltinIdentityHookName is the canonical catalog/matrix hook name for Livery's
-// verifiable agent identity & dynamic role/agent document injection hooks.
+// BuiltinIdentityHookName is the Skillshare entry name used when target `sync_identity_hooks`
+// is enabled to wire Livery's verifiable agent identity & dynamic role/agent doc hooks.
 const BuiltinIdentityHookName = "livery-identity"
 
-// BuiltinIdentityHookDescription describes the built-in Livery identity hook across all 4 harnesses.
-const BuiltinIdentityHookDescription = "Livery verifiable agent identity & dynamic role/agent doc injection (Claude, Codex, AGY, OpenCode)"
-
-// BuiltinIdentityHookSpec returns the canonical Skillshare catalog entry for `livery-identity`.
-func BuiltinIdentityHookSpec() map[string]any {
-	return map[string]any{
-		"description": BuiltinIdentityHookDescription,
-		"bindings": map[string]any{
-			"claude": map[string]any{
-				"events": map[string]any{
-					"SessionStart": []any{
-						map[string]any{
-							"hooks": []any{
-								map[string]any{
-									"type":    "command",
-									"command": "{home}/.local/bin/liv hook claude session-start",
-									"timeout": 5,
-								},
-							},
-						},
-					},
-					"UserPromptSubmit": []any{
-						map[string]any{
-							"hooks": []any{
-								map[string]any{
-									"type":    "command",
-									"command": "{home}/.local/bin/liv hook claude user-prompt-submit",
-									"timeout": 5,
-								},
-							},
-						},
-					},
-				},
-			},
-			"codex": map[string]any{
-				"events": map[string]any{
-					"SessionStart": []any{
-						map[string]any{
-							"hooks": []any{
-								map[string]any{
-									"type":    "command",
-									"command": "{home}/.local/bin/liv hook codex session-start",
-									"timeout": 5,
-								},
-							},
-						},
-					},
-					"UserPromptSubmit": []any{
-						map[string]any{
-							"hooks": []any{
-								map[string]any{
-									"type":    "command",
-									"command": "{home}/.local/bin/liv hook codex user-prompt-submit",
-									"timeout": 5,
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-}
-
-// BuiltinIdentityHookItem returns the fallback built-in CatalogItem for `livery-identity`
-// when it has not yet been written to catalog/skillshare/config.yaml.
-func BuiltinIdentityHookItem() CatalogItem {
-	return CatalogItem{
-		Name:        BuiltinIdentityHookName,
-		Category:    "hooks",
-		Description: BuiltinIdentityHookDescription,
-		Source:      "builtin",
-		Raw:         BuiltinIdentityHookSpec(),
-	}
-}
-
-func ensureBuiltinCatalogItems(cat *CatalogContents) *CatalogContents {
-	if cat == nil {
-		return nil
-	}
-	for _, h := range cat.Hooks {
-		if h.Name == BuiltinIdentityHookName {
-			return cat
-		}
-	}
-	cat.Hooks = append(cat.Hooks, BuiltinIdentityHookItem())
-	sort.Slice(cat.Hooks, func(i, j int) bool { return cat.Hooks[i].Name < cat.Hooks[j].Name })
-	return cat
-}
-
-// EnsureCatalogIdentityHook materializes `hooks.entries.livery-identity` into
-// `<dataHome>/catalog/skillshare/config.yaml` if not already present (and not provided
-// by an upstream mounted source), so it also appears in the embedded Skillshare Library UI.
-func EnsureCatalogIdentityHook(dataHome string) (bool, error) {
-	cat := LoadCatalog(dataHome)
-	for _, h := range cat.Hooks {
-		if h.Name == BuiltinIdentityHookName && h.Source != "builtin" {
-			return false, nil
-		}
-	}
-	if err := EnsureCatalogInitialized(dataHome); err != nil {
-		return false, err
-	}
-	cfgPath := CatalogConfigPath(dataHome)
-	raw, err := os.ReadFile(cfgPath)
-	if err != nil {
-		return false, err
-	}
-	var doc map[string]any
-	if err := yaml.Unmarshal(raw, &doc); err != nil || doc == nil {
-		doc = map[string]any{}
-	}
-	hooksSec, _ := doc["hooks"].(map[string]any)
-	if hooksSec == nil {
-		hooksSec = map[string]any{}
-		doc["hooks"] = hooksSec
-	}
-	entries, _ := hooksSec["entries"].(map[string]any)
-	if entries == nil {
-		entries = map[string]any{}
-		hooksSec["entries"] = entries
-	}
-	if _, exists := entries[BuiltinIdentityHookName]; exists {
-		return false, nil
-	}
-	entries[BuiltinIdentityHookName] = BuiltinIdentityHookSpec()
-	out, err := encodeYAML(doc)
-	if err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(cfgPath, out, 0o644); err != nil {
-		return false, err
-	}
-	return true, nil
-}
+// BuiltinIdentityHookDescription describes Livery's runtime identity hook integration.
+const BuiltinIdentityHookDescription = "Livery verifiable agent identity & dynamic role/agent doc injection"
 
 func resolveTargetLivBin(t *model.Target, home string) string {
 	binDir := strings.TrimRight(t.BinDir, "/")
@@ -1267,7 +1101,9 @@ func resolveTargetLivBin(t *model.Target, home string) string {
 	return binDir + "/liv"
 }
 
-func buildLiveryIdentitySkillshareHook(t *model.Target, tnames []string, home string) map[string]any {
+// BuildIdentitySkillshareHook constructs the compiled Skillshare hook entry for Claude & Codex
+// matching the target's configured binary path and enabled targets.
+func BuildIdentitySkillshareHook(t *model.Target, tnames []string, home string) map[string]any {
 	livBin := resolveTargetLivBin(t, home)
 	bindings := map[string]any{}
 	seen := map[string]bool{}
