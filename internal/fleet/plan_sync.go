@@ -19,6 +19,7 @@ import (
 	"github.com/bowd/livery/internal/render"
 	"github.com/bowd/livery/internal/secrets"
 	"github.com/bowd/livery/internal/skillshare"
+	"github.com/bowd/livery/internal/version"
 )
 
 type Change struct {
@@ -37,6 +38,8 @@ type TargetPlan struct {
 	Rendered            *render.Rendered
 	Changes             []Change
 	Home                string
+	LivVersion          string
+	LivCommit           string
 	Error               string
 	SkillshareReport    map[string]any
 	SkillshareLines     []string
@@ -125,6 +128,8 @@ func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) 
 		return tp
 	}
 	tp.Home = resp.Home
+	tp.LivVersion = resp.LivVersion
+	tp.LivCommit = resp.LivCommit
 	render.FinalizeOverlayMCP(rend.Items, tp.Home)
 	render.FinalizeSkillshareConfig(repo, t, rend.Items, tp.Home)
 
@@ -1007,6 +1012,15 @@ func RunDoctorReport(repo *model.Repo, targets []*model.Target) (string, bool) {
 		} else {
 			lines = append(lines, fmt.Sprintf("  [ERR] config drift (+%d ~%d -%d !%d)  (run `liv plan --target %s`)", len(tp.By("+")), len(tp.By("~")), len(tp.By("-")), len(tp.By("!")), t.ID))
 			issues++
+		}
+		if !t.IsLocal() && version.Commit != "" && version.Commit != "dev" && version.Commit != "none" {
+			if tp.LivCommit == "" || tp.LivCommit != version.Commit {
+				got := tp.LivVersion
+				if got == "" {
+					got = "unknown"
+				}
+				lines = append(lines, fmt.Sprintf("  [WARN] liv outdated (%s; controller is %s -> run `liv env bootstrap %s`)", got, version.Version, t.ID))
+			}
 		}
 		if len(tp.SkillshareLines) > 0 {
 			tag := "OK "

@@ -1421,8 +1421,8 @@ func cmdAgent(args []string) int {
 		fmt.Print(`usage: liv agent [ls|restart]
 
 Commands:
-  liv agent [ls] [--all] [--json]
-      list running Herdr agents (shows stale binary status by default; --all shows all)
+  liv agent [ls] [--stale] [--json]
+      list running Herdr agents across local & remote machines (--stale filters to outdated binaries)
   liv agent restart [--force] [--detach] [--cancel] [--poll 3s] [--timeout 30m] [--json] <address...|all-stale|all>
       restart running Herdr agents on updated harness binaries with exact session resume
 `)
@@ -1430,7 +1430,7 @@ Commands:
 
 	case "ls", "list":
 		fs := flag.NewFlagSet("agent ls", flag.ContinueOnError)
-		showAll := fs.Bool("all", false, "show up-to-date running agents too")
+		staleOnly := fs.Bool("stale", false, "only show agents running older harness binaries (or scheduled restarts)")
 		jsonOut := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
 			return 2
@@ -1440,18 +1440,29 @@ Commands:
 		latest := fleet.FetchLatestHarnessVersions(ctx)
 		agents := fleet.CheckRunningAgents(ctx, latest)
 		if *jsonOut {
+			if *staleOnly {
+				filtered := make([]fleet.RunningAgent, 0)
+				for _, a := range agents {
+					if a.Stale || a.Scheduled != nil {
+						filtered = append(filtered, a)
+					}
+				}
+				agents = filtered
+			}
 			b, _ := json.MarshalIndent(agents, "", "  ")
 			fmt.Println(string(b))
 			return 0
 		}
 		stale := 0
+		shown := 0
 		for _, a := range agents {
 			if a.Stale {
 				stale++
 			}
-			if !*showAll && !a.Stale && a.Scheduled == nil {
+			if *staleOnly && !a.Stale && a.Scheduled == nil {
 				continue
 			}
+			shown++
 			mark := "✓"
 			if a.Stale {
 				mark = "↻"
@@ -1466,7 +1477,10 @@ Commands:
 			}
 			fmt.Printf("  %s %-22s %-8s %-8s %-26s %s%s\n", mark, a.Address, a.Harness, a.State, a.Where, verInfo, schedNote)
 		}
-		fmt.Printf("\nRunning agents: %d total, %d on old harness binaries.\n", len(agents), stale)
+		if shown > 0 {
+			fmt.Println()
+		}
+		fmt.Printf("Running agents: %d total, %d on old harness binaries.\n", len(agents), stale)
 		if stale > 0 {
 			fmt.Println("Run `liv agent restart all-stale --detach` (waits for idle) or `--force` to restart immediately.")
 		}

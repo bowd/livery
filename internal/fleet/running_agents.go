@@ -324,7 +324,7 @@ find_real() {
     [ -n "$d" ] || continue
     p="$d/$n"
     if [ -f "$p" ] && [ -x "$p" ]; then
-      if ! head -c 256 "$p" 2>/dev/null | grep -q "Managed by agent-config launcher"; then
+      if ! head -c 256 "$p" 2>/dev/null | grep -q "Managed by livery"; then
         printf '%%s\n' "$p"
         unset IFS
         return 0
@@ -356,7 +356,7 @@ for h in claude codex agy opencode; do
 done
 find_claude_session() {
   pid="$1"
-  for sf in "$HOME/.claude/sessions/$pid.json" "$HOME"/.local/share/livery/homes/claude/*/sessions/"$pid.json" "$HOME"/.local/share/agent-config/homes/claude/*/sessions/"$pid.json"; do
+  for sf in "$HOME/.claude/sessions/$pid.json" "$HOME"/.local/share/livery/homes/claude/*/sessions/"$pid.json"; do
     if [ -f "$sf" ]; then
       s=$(sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -n 1 || true)
       if [ -n "$s" ]; then

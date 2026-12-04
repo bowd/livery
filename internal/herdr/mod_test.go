@@ -1,3 +1,5 @@
+//go:build !noui
+
 package herdr
 
 import (
@@ -43,14 +45,13 @@ func TestInstallCheckUninstallMod(t *testing.T) {
 	st, err := InstallMod(InstallOptions{
 		HerdrDir:      herdrDir,
 		Symlink:       false,
-		CompatAlias:   true,
 		UpdateKeys:    true,
 		DockHarnesses: true,
 	})
 	if err != nil {
 		t.Fatalf("InstallMod: %v", err)
 	}
-	if !st.Installed || !st.HarnessesModInstalled || !st.CompatAlias || !st.KeyBound || !st.UpToDate {
+	if !st.Installed || !st.HarnessesModInstalled || !st.KeyBound || !st.UpToDate {
 		t.Fatalf("unexpected status after install: %+v", st)
 	}
 	if len(st.DockedLayouts) != 1 || st.DockedLayouts[0] != "herdr-folders" {
@@ -71,7 +72,7 @@ func TestInstallCheckUninstallMod(t *testing.T) {
 		t.Fatalf("expected drift on main.js, got up_to_date=%v drifted=%v", drifted.UpToDate, drifted.DriftedFiles)
 	}
 	// Restore clean copy via reinstall
-	if _, err := InstallMod(InstallOptions{HerdrDir: herdrDir, CompatAlias: true, UpdateKeys: true}); err != nil {
+	if _, err := InstallMod(InstallOptions{HerdrDir: herdrDir, UpdateKeys: true}); err != nil {
 		t.Fatalf("reinstall: %v", err)
 	}
 
@@ -108,7 +109,7 @@ func TestInstallCheckUninstallMod(t *testing.T) {
 		t.Fatalf("UninstallMod: %v", err)
 	}
 	st2 := Status(herdrDir)
-	if st2.Installed || st2.CompatAlias {
+	if st2.Installed || st2.HarnessesModInstalled {
 		t.Fatalf("expected uninstalled status, got %+v", st2)
 	}
 }

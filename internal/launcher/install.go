@@ -205,7 +205,7 @@ export PATH="$INSTALL_DIR:$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.claude/loc
 is_real_bin() {
   p="$1"
   [ -f "$p" ] && [ -x "$p" ] || return 1
-  if head -c 256 "$p" 2>/dev/null | grep -q "Managed by agent-config launcher"; then
+  if head -c 256 "$p" 2>/dev/null | grep -q "Managed by livery"; then
     return 1
   fi
   return 0

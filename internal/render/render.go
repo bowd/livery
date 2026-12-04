@@ -429,7 +429,7 @@ func FinalizeOverlayMCP(items []*Item, home string) {
 			b, _ := json.MarshalIndent(map[string]any{"mcpServers": mcps}, "", "  ")
 			it.Content = append(b, '\n')
 		} else {
-			head := fmt.Sprintf("# Managed by agent-config (%s/project.toml and mcp/). Edit it there; changes\n# here are overwritten. Codex reads this file only while this folder is trusted.\n\n", srcID)
+			head := fmt.Sprintf("# Managed by livery (%s/project.toml and mcp/). Edit it there; changes\n# here are overwritten. Codex reads this file only while this folder is trusted.\n\n", srcID)
 			var blocks []string
 			for _, n := range names {
 				sp := servers[n]

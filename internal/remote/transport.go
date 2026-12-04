@@ -15,6 +15,7 @@ import (
 
 	"github.com/bowd/livery/internal/launcher"
 	"github.com/bowd/livery/internal/model"
+	"github.com/bowd/livery/internal/version"
 )
 
 var SSHOpts = []string{
@@ -77,8 +78,6 @@ func RunAgent(t *model.Target, req AgentRequest, timeout time.Duration) (AgentRe
 		req.Home = t.Home
 	}
 	if b := os.Getenv("LIVERY_SECRET_BACKEND"); b != "" {
-		req.SecretBackend = b
-	} else if b := os.Getenv("AGENT_LAUNCH_SECRET_BACKEND"); b != "" {
 		req.SecretBackend = b
 	}
 	if t.IsLocal() {
@@ -296,13 +295,6 @@ if ! command -v git >/dev/null 2>&1; then
   exit 0
 fi
 cd "$DIR"
-LEGACY_DIR="$HOME/.local/share/agent-config/skillshare"
-if [ ! -d .git ] && [ "$DIR" != "$LEGACY_DIR" ] && [ -d "$LEGACY_DIR/.git" ]; then
-  cp -a "$LEGACY_DIR/.git" .git
-  if [ ! -f .gitignore ] && [ -f "$LEGACY_DIR/.gitignore" ]; then
-    cp "$LEGACY_DIR/.gitignore" .gitignore
-  fi
-fi
 if [ ! -d .git ]; then
   git init -q
 fi
@@ -633,9 +625,6 @@ LIV_VER=""; [ -n "$LIV_BIN" ] && LIV_VER=$("$LIV_BIN" version 2>&1 | head -n 1 |
 BREW=0; [ -n "$(find_cmd brew || true)" ] && BREW=1
 NIX=0; [ -n "$(find_cmd nix || true)" ] && NIX=1
 CFG="$HOME/.local/share/livery/skillshare/config.yaml"
-if [ ! -f "$CFG" ] && [ -f "$HOME/.local/share/agent-config/skillshare/config.yaml" ]; then
-  CFG="$HOME/.local/share/agent-config/skillshare/config.yaml"
-fi
 CFG_OK=0; [ -f "$CFG" ] && CFG_OK=1
 HARNESSES=""
 for h in claude codex opencode agy cursor pi gemini; do
@@ -885,7 +874,28 @@ func BootstrapLiv(repoRoot string, t *model.Target) (map[string]any, error) {
 		}
 		defer os.RemoveAll(tmpDir)
 		outBin := filepath.Join(tmpDir, "liv")
-		build := exec.Command("go", "build", "-trimpath", "-o", outBin, "./cmd/liv")
+		ver, commit := version.Version, version.Commit
+		if out, err := exec.Command("git", "-C", srcDir, "describe", "--tags", "--always", "--dirty").Output(); err == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				ver = s
+			}
+		}
+		if out, err := exec.Command("git", "-C", srcDir, "rev-parse", "--short", "HEAD").Output(); err == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				commit = s
+			}
+		}
+		buildDate := time.Now().UTC().Format(time.RFC3339)
+		ldflags := fmt.Sprintf(
+			"-s -w -X github.com/bowd/livery/internal/version.Version=%s -X github.com/bowd/livery/internal/version.Commit=%s -X github.com/bowd/livery/internal/version.Date=%s",
+			ver, commit, buildDate,
+		)
+		buildArgs := []string{"build", "-trimpath", "-ldflags", ldflags}
+		if !t.IsLocal() {
+			buildArgs = append(buildArgs, "-tags", "noui")
+		}
+		buildArgs = append(buildArgs, "-o", outBin, "./cmd/liv")
+		build := exec.Command("go", buildArgs...)
 		build.Dir = srcDir
 		build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+targetOS, "GOARCH="+targetArch)
 		if out, err := build.CombinedOutput(); err != nil {

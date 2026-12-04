@@ -19,6 +19,7 @@ import (
 	"github.com/bowd/livery/internal/render"
 	"github.com/bowd/livery/internal/secrets"
 	"github.com/bowd/livery/internal/skillshare"
+	"github.com/bowd/livery/internal/version"
 	"gopkg.in/yaml.v3"
 )
 
@@ -71,10 +72,12 @@ type LiveEntry struct {
 }
 
 type AgentResponse struct {
-	OK      bool           `json:"ok"`
-	Error   string         `json:"error,omitempty"`
-	Home    string         `json:"home,omitempty"`
-	Result  map[string]any `json:"result,omitempty"`
+	OK         bool           `json:"ok"`
+	Error      string         `json:"error,omitempty"`
+	Home       string         `json:"home,omitempty"`
+	LivVersion string         `json:"liv_version,omitempty"`
+	LivCommit  string         `json:"liv_commit,omitempty"`
+	Result     map[string]any `json:"result,omitempty"`
 }
 
 // RunAgentStdio reads a single JSON AgentRequest from stdin and writes LIVERY-AGENT:<json> to stdout.
@@ -125,22 +128,26 @@ func expandWithHome(p, home string) string {
 // HandleAgentRequest executes one target-side operation (invoked directly locally or via `liv _remote` over SSH).
 func HandleAgentRequest(req AgentRequest) AgentResponse {
 	home := resolveAgentHome(req.Home)
+	var resp AgentResponse
 	switch req.Op {
 	case "state":
-		return handleState(req, home)
+		resp = handleState(req, home)
 	case "apply":
-		return handleApply(req, home)
+		resp = handleApply(req, home)
 	case "skillshare_sync":
-		return handleSkillshareSync(req, home)
+		resp = handleSkillshareSync(req, home)
 	case "secrets_check":
-		return handleSecretsCheck(req, home)
+		resp = handleSecretsCheck(req, home)
 	case "secrets_put":
-		return handleSecretsPut(req, home)
+		resp = handleSecretsPut(req, home)
 	case "doctor_probe":
-		return handleDoctorProbe(req, home)
+		resp = handleDoctorProbe(req, home)
 	default:
-		return AgentResponse{OK: false, Home: home, Error: fmt.Sprintf("unknown agent op %q", req.Op)}
+		resp = AgentResponse{OK: false, Home: home, Error: fmt.Sprintf("unknown agent op %q", req.Op)}
 	}
+	resp.LivVersion = version.Version
+	resp.LivCommit = version.Commit
+	return resp
 }
 
 func inspectPath(p string) LiveEntry {

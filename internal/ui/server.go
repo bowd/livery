@@ -1,3 +1,5 @@
+//go:build !noui
+
 package ui
 
 import (
@@ -1764,10 +1766,10 @@ func (s *Server) apiHerdrInstallMod(w http.ResponseWriter, r *http.Request) {
 	body := readJSONBody(r)
 	symlink, _ := body["symlink"].(bool)
 	st, err := herdr.InstallMod(herdr.InstallOptions{
-		RepoRoot:    s.currentRepoRoot(),
-		Symlink:     symlink,
-		CompatAlias: true,
-		UpdateKeys:  true,
+		RepoRoot:      s.currentRepoRoot(),
+		Symlink:       symlink,
+		UpdateKeys:    true,
+		DockHarnesses: true,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})

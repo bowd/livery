@@ -84,7 +84,7 @@ func TestBuildResumeCommand(t *testing.T) {
 	cmd = BuildResumeCommand(
 		"claude",
 		[]string{"/opt/homebrew/bin/fish", "-l"},
-		[]string{"/Users/dev/.local/bin/claude", "--mcp-config=/Users/dev/.local/share/agent-config/homes/claude/claude-gateway/.shared-mcp.json", "--dangerously-skip-permissions"},
+		[]string{"/Users/dev/.local/bin/claude", "--mcp-config=/Users/dev/.local/share/livery/homes/claude/claude-gateway/.shared-mcp.json", "--dangerously-skip-permissions"},
 		"/repo", "/repo",
 	)
 	if !strings.Contains(cmd, "liv claude gateway") || !strings.Contains(cmd, "--dangerously-skip-permissions") || !strings.Contains(cmd, "--continue") {
@@ -95,7 +95,7 @@ func TestBuildResumeCommand(t *testing.T) {
 	cmd = BuildResumeCommandWithSession(
 		"claude",
 		[]string{"/opt/homebrew/bin/fish", "-l"},
-		[]string{"/Users/dev/.local/bin/claude", "--mcp-config=/Users/dev/.local/share/agent-config/homes/claude/claude-gateway/.shared-mcp.json", "--dangerously-skip-permissions", "--continue"},
+		[]string{"/Users/dev/.local/bin/claude", "--mcp-config=/Users/dev/.local/share/livery/homes/claude/claude-gateway/.shared-mcp.json", "--dangerously-skip-permissions", "--continue"},
 		"/repo", "/repo", "75e626bd-10ec-4508-a603-c7afd12ed1dd",
 	)
 	if !strings.Contains(cmd, "--resume 75e626bd-10ec-4508-a603-c7afd12ed1dd") || strings.Contains(cmd, "--continue") {

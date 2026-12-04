@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bowd/livery/internal/herdr"
 	"github.com/bowd/livery/internal/model"
 )
 
@@ -95,8 +96,24 @@ func TestSimplifiedCLISurfaceAndRemovedCommands(t *testing.T) {
 	if rc := Run([]string{"secret", "--help"}); rc != 0 {
 		t.Fatalf("expected `liv secret --help` to exit 0, got %d", rc)
 	}
-	if rc, out := captureStdout(t, func() int { return Run([]string{"apps", "herdr", "checksum", "--json"}) }); rc != 0 || !strings.Contains(out, `"bundle_sha256"`) {
-		t.Fatalf("expected `liv apps herdr checksum --json`, got rc=%d out=%q", rc, out)
+	if herdr.HasEmbeddedMods {
+		if rc, out := captureStdout(t, func() int { return Run([]string{"apps", "herdr", "checksum", "--json"}) }); rc != 0 || !strings.Contains(out, `"bundle_sha256"`) {
+			t.Fatalf("expected `liv apps herdr checksum --json`, got rc=%d out=%q", rc, out)
+		}
+	}
+	for _, removedAppSub := range [][]string{
+		{"apps", "herdr", "set"},
+		{"apps", "herdr", "rm"},
+		{"apps", "t3", "edit"},
+		{"apps", "t3", "rm"},
+		{"apps", "openclaw", "set-mcp"},
+		{"apps", "openclaw", "rm-mcp"},
+		{"apps", "openclaw", "set-plugin"},
+		{"apps", "openclaw", "create-profile"},
+	} {
+		if rc := Run(removedAppSub); rc != 2 {
+			t.Fatalf("expected removed apps subcommand %v to exit 2, got %d", removedAppSub, rc)
+		}
 	}
 	if rc, out := captureStdout(t, func() int { return Run([]string{"doctor", "--local", "--json"}) }); rc != 0 || !strings.Contains(out, `"secrets_backend"`) {
 		t.Fatalf("expected `liv doctor --local --json`, got rc=%d out=%q", rc, out)

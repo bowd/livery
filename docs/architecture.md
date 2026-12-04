@@ -4,7 +4,7 @@ Livery (`liv`) separates the **static CLI binary** from your **declarative fleet
 
 - **Binary**: `~/.local/bin/liv` (pure Go, `CGO_ENABLED=0`, embedded Meta-UI and Herdr `livery-launcher` mod)
 - **Control Plane (`$LIVERY_HOME`)**: `~/.local/share/livery` by default (`$XDG_DATA_HOME/livery`, overridable via `--repo` or `$LIVERY_HOME` / `$LIVERY_REPO`)
-- **Controller Runtime State**: `~/.local/state/livery` (sandboxed Catalog & preview state) and `~/.local/share/livery/homes` (Shadow & Isolated profile homes; reuses legacy `~/.local/share/agent-config/homes` if already populated)
+- **Controller Runtime State**: `~/.local/state/livery` (sandboxed Catalog, secrets & preview state) and `~/.local/share/livery/homes` (Shadow & Isolated profile homes)
 
 ---
 

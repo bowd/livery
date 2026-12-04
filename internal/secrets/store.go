@@ -19,7 +19,6 @@ import (
 
 const (
 	DefaultKeychainService = "livery-secret"
-	LegacyKeychainService  = "agent-config-secret"
 )
 
 var (
@@ -65,9 +64,6 @@ func DefaultStateDir() string {
 	if env := strings.TrimSpace(os.Getenv("LIVERY_STATE_DIR")); env != "" {
 		return ExpandPath(env)
 	}
-	if env := strings.TrimSpace(os.Getenv("AGENT_LAUNCH_STATE_DIR")); env != "" {
-		return ExpandPath(env)
-	}
 	base := strings.TrimSpace(os.Getenv("XDG_STATE_HOME"))
 	if base == "" {
 		home, _ := os.UserHomeDir()
@@ -75,16 +71,7 @@ func DefaultStateDir() string {
 	} else {
 		base = ExpandPath(base)
 	}
-	// Prefer existing legacy state dir if livery dir doesn't exist yet so already-stored Linux secrets work seamlessly
-	livDir := filepath.Join(base, "livery")
-	legDir := filepath.Join(base, "agent-config")
-	if _, err := os.Stat(filepath.Join(livDir, "secrets")); err == nil {
-		return livDir
-	}
-	if _, err := os.Stat(filepath.Join(legDir, "secrets")); err == nil {
-		return legDir
-	}
-	return livDir
+	return filepath.Join(base, "livery")
 }
 
 func ParseRef(ref string) (scheme, target string, err error) {
@@ -140,7 +127,6 @@ type Store struct {
 	SecretsDir      string
 	IndexPath       string
 	KeychainService string
-	LegacyServices  []string
 }
 
 type StoreOption func(*Store)
@@ -157,11 +143,7 @@ func NewStore(opts ...StoreOption) (*Store, error) {
 		opt(s)
 	}
 	if s.Backend == "" {
-		envB := strings.TrimSpace(os.Getenv("LIVERY_SECRET_BACKEND"))
-		if envB == "" {
-			envB = strings.TrimSpace(os.Getenv("AGENT_LAUNCH_SECRET_BACKEND"))
-		}
-		if envB != "" {
+		if envB := strings.TrimSpace(os.Getenv("LIVERY_SECRET_BACKEND")); envB != "" {
 			s.Backend = strings.ToLower(envB)
 		} else if runtime.GOOS == "darwin" {
 			s.Backend = "keychain"
@@ -180,12 +162,8 @@ func NewStore(opts ...StoreOption) (*Store, error) {
 	if s.KeychainService == "" {
 		if svc := strings.TrimSpace(os.Getenv("LIVERY_KEYCHAIN_SERVICE")); svc != "" {
 			s.KeychainService = svc
-		} else if svc := strings.TrimSpace(os.Getenv("AGENT_LAUNCH_KEYCHAIN_SERVICE")); svc != "" {
-			s.KeychainService = svc
 		} else {
-			// Default to legacy service for seamless compatibility with existing macOS Keychain items
-			s.KeychainService = LegacyKeychainService
-			s.LegacyServices = []string{DefaultKeychainService}
+			s.KeychainService = DefaultKeychainService
 		}
 	}
 	return s, nil
@@ -388,11 +366,6 @@ func (s *Store) RemoveManaged(name string) (bool, error) {
 	removed := false
 	if s.Backend == "keychain" {
 		removed = s.keychainRemove(s.KeychainService, name)
-		for _, alt := range s.LegacyServices {
-			if s.keychainRemove(alt, name) {
-				removed = true
-			}
-		}
 	} else {
 		dest := filepath.Join(s.SecretsDir, name)
 		if err := os.Remove(dest); err == nil {
@@ -459,16 +432,7 @@ func (s *Store) Resolve(ref string, callerEnv map[string]string) (string, error)
 	switch scheme {
 	case "store":
 		if s.Backend == "keychain" {
-			val, err := s.keychainGet(s.KeychainService, target)
-			if err == nil {
-				return val, nil
-			}
-			for _, alt := range s.LegacyServices {
-				if v, e2 := s.keychainGet(alt, target); e2 == nil {
-					return v, nil
-				}
-			}
-			return "", err
+			return s.keychainGet(s.KeychainService, target)
 		}
 		return ReadPrivateFile(filepath.Join(s.SecretsDir, target), false)
 	case "keychain":

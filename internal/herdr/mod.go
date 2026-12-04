@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/sha256"
-	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -22,15 +21,11 @@ import (
 const (
 	ModName          = "livery-launcher"
 	HarnessesModName = "livery-harnesses"
-	LegacyModName    = "agent-launcher"
 	DefaultBinding   = "cmd-shift-n"
 	HarnessesBinding = "cmd-shift-u"
 	ManifestFile     = ".livery-mod.json"
 	DockBlockID      = "livery-dock"
 )
-
-//go:embed mods/livery-launcher/main.js mods/livery-launcher/mod.json mods/livery-launcher/keys.json mods/livery-launcher/RECIPE.md mods/livery-harnesses/main.js mods/livery-harnesses/mod.json mods/livery-harnesses/keys.json mods/livery-harnesses/RECIPE.md
-var EmbeddedModFS embed.FS
 
 var bundledFiles = []string{"RECIPE.md", "keys.json", "main.js", "mod.json"}
 
@@ -44,27 +39,7 @@ type ModManifest struct {
 
 // BundleManifest computes the deterministic SHA-256 manifest of the embedded livery-launcher mod.
 func BundleManifest() (ModManifest, error) {
-	files := make(map[string]string, len(bundledFiles))
-	var lines []string
-	sorted := append([]string(nil), bundledFiles...)
-	sort.Strings(sorted)
-	for _, name := range sorted {
-		b, err := EmbeddedModFS.ReadFile("mods/" + ModName + "/" + name)
-		if err != nil {
-			return ModManifest{}, err
-		}
-		sum := sha256.Sum256(b)
-		h := hex.EncodeToString(sum[:])
-		files[name] = h
-		lines = append(lines, h+"  "+name+"\n")
-	}
-	bundleSum := sha256.Sum256([]byte(strings.Join(lines, "")))
-	return ModManifest{
-		Mod:          ModName,
-		Version:      version.Version,
-		BundleSHA256: hex.EncodeToString(bundleSum[:]),
-		Files:        files,
-	}, nil
+	return bundleManifestFor(ModName)
 }
 
 // ComputeDirChecksum computes the deterministic SHA-256 bundle checksum of an installed mod directory.
@@ -174,7 +149,6 @@ type InstallOptions struct {
 	HerdrDir      string // defaults to ~/.config/herdr-app
 	RepoRoot      string // optional: required only when Symlink=true
 	Symlink       bool   // symlink to repo source instead of writing embedded files
-	CompatAlias   bool   // keep ~/.config/herdr-app/mods/agent-launcher -> livery-launcher so agent-folders stays working
 	UpdateKeys    bool   // update ~/.config/herdr-app/keys.json bindings
 	DockHarnesses bool   // dock `livery-harnesses` bar above `sidebar-footer` in custom Herdr layouts
 }
@@ -187,7 +161,6 @@ type ModStatus struct {
 	HarnessesModInstalled bool     `json:"harnesses_mod_installed"`
 	DockedLayouts         []string `json:"docked_layouts,omitempty"`
 	SymlinkTarget         string   `json:"symlink_target,omitempty"`
-	CompatAlias           bool     `json:"compat_alias"`
 	KeyBound              bool     `json:"key_bound"`
 	KeyValue              string   `json:"key_value,omitempty"`
 	HerdrAppBin           string   `json:"herdr_app_bin,omitempty"`
@@ -263,12 +236,6 @@ func Status(herdrDir string) ModStatus {
 			sort.Strings(st.DriftedFiles)
 		}
 	}
-	aliasPath := filepath.Join(herdrDir, "mods", LegacyModName)
-	if lst, err := os.Lstat(aliasPath); err == nil && lst.Mode()&os.ModeSymlink != 0 {
-		if tgt, err := os.Readlink(aliasPath); err == nil && (tgt == ModName || tgt == st.ModDir) {
-			st.CompatAlias = true
-		}
-	}
 	if _, err := os.Stat(filepath.Join(herdrDir, "mods", HarnessesModName, "main.js")); err == nil {
 		st.HarnessesModInstalled = true
 	}
@@ -288,6 +255,9 @@ func Status(herdrDir string) ModStatus {
 }
 
 func bundleManifestFor(modName string) (ModManifest, error) {
+	if !HasEmbeddedMods {
+		return ModManifest{}, fmt.Errorf("embedded Herdr mods are omitted from this binary (built with -tags noui)")
+	}
 	files := make(map[string]string, len(bundledFiles))
 	var lines []string
 	sorted := append([]string(nil), bundledFiles...)
@@ -379,18 +349,6 @@ func InstallMod(opts InstallOptions) (ModStatus, error) {
 	for _, mn := range []string{ModName, HarnessesModName} {
 		if err := installEmbeddedModDir(modsDir, mn, opts); err != nil {
 			return ModStatus{}, err
-		}
-	}
-
-	if opts.CompatAlias {
-		aliasPath := filepath.Join(modsDir, LegacyModName)
-		if lst, err := os.Lstat(aliasPath); err == nil {
-			if lst.Mode()&os.ModeSymlink != 0 {
-				_ = os.Remove(aliasPath)
-				_ = os.Symlink(ModName, aliasPath)
-			}
-		} else {
-			_ = os.Symlink(ModName, aliasPath)
 		}
 	}
 
@@ -644,16 +602,7 @@ func UninstallMod(herdrDir string) error {
 	removeDockFromLayouts(filepath.Join(herdrDir, "layouts"))
 	_ = os.RemoveAll(filepath.Join(modsDir, HarnessesModName))
 	dst := filepath.Join(modsDir, ModName)
-	if err := os.RemoveAll(dst); err != nil {
-		return err
-	}
-	aliasPath := filepath.Join(modsDir, LegacyModName)
-	if lst, err := os.Lstat(aliasPath); err == nil && lst.Mode()&os.ModeSymlink != 0 {
-		if tgt, err := os.Readlink(aliasPath); err == nil && (tgt == ModName || tgt == dst) {
-			_ = os.Remove(aliasPath)
-		}
-	}
-	return nil
+	return os.RemoveAll(dst)
 }
 
 // CheckMod runs `herdr-app check <modDir>` to validate syntax and API usage.

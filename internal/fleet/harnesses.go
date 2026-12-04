@@ -208,7 +208,7 @@ find_real() {
     [ -n "$d" ] || continue
     p="$d/$n"
     if [ -f "$p" ] && [ -x "$p" ]; then
-      if ! head -c 256 "$p" 2>/dev/null | grep -q "Managed by agent-config launcher"; then
+      if ! head -c 256 "$p" 2>/dev/null | grep -q "Managed by livery"; then
         printf '%s\n' "$p"
         unset IFS
         return 0

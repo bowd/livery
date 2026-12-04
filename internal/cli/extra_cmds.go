@@ -426,6 +426,9 @@ func cmdApps(args []string) int {
 		return cmdAppsT3(rest)
 	case "openclaw":
 		return cmdAppsOpenClaw(rest)
+	case "-h", "--help", "help":
+		fmt.Fprintln(os.Stderr, "usage: liv apps <status|herdr|t3|openclaw>")
+		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "liv apps: unknown subcommand %q\n", sub)
 		return 2
@@ -466,34 +469,6 @@ func cmdAppsHerdr(args []string) int {
 		}
 		fmt.Printf("Synced %d Herdr program(s) & template(s) using `liv <harness> <profile>`\n", n)
 		return 0
-	case "set":
-		fs := flag.NewFlagSet("apps herdr set", flag.ContinueOnError)
-		name := fs.String("name", "", "display name")
-		icon := fs.String("icon", "", "icon path")
-		runStr := fs.String("run", "", "space-separated command argv")
-		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 || *runStr == "" {
-			fmt.Fprintln(os.Stderr, "usage: liv apps herdr set <key> --run 'liv claude gateway' [--name 'Claude (Gateway)']")
-			return 2
-		}
-		if err := apps.UpsertHerdrProgram("", apps.HerdrProgram{
-			Key: fs.Arg(0), Name: *name, Icon: *icon, Run: strings.Fields(*runStr),
-		}); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Printf("Updated Herdr program %s\n", fs.Arg(0))
-		return 0
-	case "rm":
-		if len(args) != 2 {
-			fmt.Fprintln(os.Stderr, "usage: liv apps herdr rm <key>")
-			return 2
-		}
-		if err := apps.DeleteHerdrProgram("", args[1]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Printf("Removed Herdr program %s\n", args[1])
-		return 0
 	case "checksum":
 		return cmdHerdrChecksum(args[1:])
 	case "export-mod":
@@ -524,7 +499,6 @@ func cmdAppsHerdr(args []string) int {
 		if st.SymlinkTarget != "" {
 			fmt.Printf("Symlink          : -> %s\n", st.SymlinkTarget)
 		}
-		fmt.Printf("Compat alias     : agent-launcher -> livery-launcher (%v)\n", st.CompatAlias)
 		fmt.Printf("Harnesses mod    : %s (installed=%v, docked=%v)\n", herdr.HarnessesModName, st.HarnessesModInstalled, st.DockedLayouts)
 		fmt.Printf("Keybinding       : cmd-shift-n = %q (bound=%v)\n", st.KeyValue, st.KeyBound)
 		return 0
@@ -532,7 +506,6 @@ func cmdAppsHerdr(args []string) int {
 		fs := flag.NewFlagSet("apps herdr install-mod", flag.ContinueOnError)
 		herdrDir := fs.String("herdr-dir", "", "Herdr config dir")
 		symlink := fs.Bool("symlink", false, "symlink to livery repo source for development")
-		noCompat := fs.Bool("no-compat-alias", false, "do not maintain agent-launcher compatibility symlink")
 		noKeys := fs.Bool("no-keys", false, "do not update keys.json")
 		noDock := fs.Bool("no-dock", false, "do not dock livery-harnesses bar into custom Herdr layouts")
 		repoFlag := fs.String("repo", "", "path to livery repo (for --symlink)")
@@ -547,7 +520,6 @@ func cmdAppsHerdr(args []string) int {
 			HerdrDir:      *herdrDir,
 			RepoRoot:      repoRoot,
 			Symlink:       *symlink,
-			CompatAlias:   !*noCompat,
 			UpdateKeys:    !*noKeys,
 			DockHarnesses: !*noDock,
 		})
@@ -556,9 +528,6 @@ func cmdAppsHerdr(args []string) int {
 			return 1
 		}
 		fmt.Printf("Installed %s & %s into %s (sha256:%s)\n", herdr.ModName, herdr.HarnessesModName, filepath.Dir(st.ModDir), st.ExpectedSHA256[:12])
-		if st.CompatAlias {
-			fmt.Println("  maintained compat symlink: agent-launcher -> livery-launcher")
-		}
 		if st.KeyBound {
 			fmt.Printf("  bound cmd-shift-n -> mod.open:%s, cmd-shift-u -> mod.open:%s in keys.json\n", herdr.ModName, herdr.HarnessesModName)
 		}
@@ -603,157 +572,48 @@ func cmdAppsHerdr(args []string) int {
 		fmt.Println("Uninstalled livery-launcher & livery-harnesses mods from Herdr.")
 		return 0
 	case "-h", "--help", "help":
-		fmt.Fprintln(os.Stderr, "usage: liv apps herdr <list|sync|set|rm|status|install-mod|check-mod|checksum|export-mod|uninstall-mod>")
+		fmt.Fprintln(os.Stderr, "usage: liv apps herdr <list|sync|status|install-mod|check-mod|checksum|export-mod|uninstall-mod>")
 		return 0
 	default:
-		fmt.Fprintln(os.Stderr, "usage: liv apps herdr <list|sync|set|rm|status|install-mod|check-mod|checksum|export-mod|uninstall-mod>")
+		fmt.Fprintln(os.Stderr, "usage: liv apps herdr <list|sync|status|install-mod|check-mod|checksum|export-mod|uninstall-mod>")
 		return 2
 	}
 }
 
 func cmdAppsT3(args []string) int {
-	if len(args) == 0 {
-		args = []string{"list"}
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		fmt.Fprintln(os.Stderr, "usage: liv apps t3 [list] (edit T3 providers in `liv ui`)")
+		return 0
 	}
-	switch args[0] {
-	case "list", "ls":
-		ov := apps.LoadT3Overview("")
-		for _, p := range ov.Providers {
-			st := "on "
-			if !p.Enabled {
-				st = "off"
-			}
-			fmt.Printf("  %-26s %-12s [%s] %-22s (%d models)\n", p.InstanceID, p.Driver, st, p.DisplayName, len(p.CustomModels))
-		}
-		return 0
-	case "edit", "set":
-		fs := flag.NewFlagSet("apps t3 edit", flag.ContinueOnError)
-		displayName := fs.String("display-name", "", "displayName")
-		driver := fs.String("driver", "", "driver (claudeAgent|codex|opencode)")
-		binary := fs.String("binary", "", "binaryPath")
-		homePath := fs.String("home-path", "", "homePath")
-		models := fs.String("models", "", "comma-separated customModels")
-		accent := fs.String("accent", "", "accentColor")
-		enabledStr := fs.String("enabled", "", "true|false")
-		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
-			fmt.Fprintln(os.Stderr, "usage: liv apps t3 edit <instance-id> [--display-name ...] [--enabled true|false] [--models a,b]")
-			return 2
-		}
-		patch := apps.T3ProviderPatch{InstanceID: fs.Arg(0), Driver: *driver}
-		if *displayName != "" {
-			patch.DisplayName = displayName
-		}
-		if *binary != "" {
-			patch.BinaryPath = binary
-		}
-		if *homePath != "" {
-			patch.HomePath = homePath
-		}
-		if *accent != "" {
-			patch.AccentColor = accent
-		}
-		if *models != "" {
-			patch.CustomModels = splitCSV(*models)
-		}
-		if *enabledStr != "" {
-			b := *enabledStr == "true" || *enabledStr == "1"
-			patch.Enabled = &b
-		}
-		if err := apps.UpsertT3Provider("", patch); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Printf("Updated T3 provider instance %s (sensitive env entries preserved)\n", fs.Arg(0))
-		return 0
-	case "rm":
-		if len(args) != 2 {
-			fmt.Fprintln(os.Stderr, "usage: liv apps t3 rm <instance-id>")
-			return 2
-		}
-		if err := apps.DeleteT3Provider("", args[1]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Printf("Removed T3 provider instance %s\n", args[1])
-		return 0
-	default:
-		fmt.Fprintln(os.Stderr, "usage: liv apps t3 <list|edit|rm>")
+	if len(args) > 0 && args[0] != "list" && args[0] != "ls" {
+		fmt.Fprintf(os.Stderr, "liv apps t3: unknown subcommand %q (use `liv apps t3 list` or edit in `liv ui`)\n", args[0])
 		return 2
 	}
+	ov := apps.LoadT3Overview("")
+	for _, p := range ov.Providers {
+		st := "on "
+		if !p.Enabled {
+			st = "off"
+		}
+		fmt.Printf("  %-26s %-12s [%s] %-22s (%d models)\n", p.InstanceID, p.Driver, st, p.DisplayName, len(p.CustomModels))
+	}
+	return 0
 }
 
 func cmdAppsOpenClaw(args []string) int {
-	if len(args) == 0 {
-		args = []string{"list"}
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		fmt.Fprintln(os.Stderr, "usage: liv apps openclaw [list] (edit OpenClaw profiles in `liv ui`)")
+		return 0
 	}
-	switch args[0] {
-	case "list", "ls":
-		ov := apps.LoadOpenClawOverview("")
-		for _, p := range ov.Profiles {
-			fmt.Printf("  %-14s %s  (mcp:%d plugins:%d skills:%d)\n", p.Name, p.Dir, len(p.MCPServers), len(p.Plugins), len(p.Skills))
-		}
-		return 0
-	case "create-profile":
-		if len(args) != 2 {
-			fmt.Fprintln(os.Stderr, "usage: liv apps openclaw create-profile <name>")
-			return 2
-		}
-		cfg, err := apps.CreateOpenClawProfile("", args[1])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Printf("Created OpenClaw profile %q at %s\n", args[1], cfg)
-		return 0
-	case "set-plugin":
-		fs := flag.NewFlagSet("apps openclaw set-plugin", flag.ContinueOnError)
-		prof := fs.String("profile", "default", "openclaw profile name")
-		enabled := fs.Bool("enabled", true, "enable or disable plugin")
-		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
-			fmt.Fprintln(os.Stderr, "usage: liv apps openclaw set-plugin [--profile default] [--enabled=true|false] <plugin>")
-			return 2
-		}
-		if err := apps.SetOpenClawPlugin("", *prof, fs.Arg(0), *enabled); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Printf("OpenClaw[%s] plugin %s enabled=%v\n", *prof, fs.Arg(0), *enabled)
-		return 0
-	case "set-mcp":
-		fs := flag.NewFlagSet("apps openclaw set-mcp", flag.ContinueOnError)
-		prof := fs.String("profile", "default", "openclaw profile name")
-		command := fs.String("command", "", "stdio command")
-		argStr := fs.String("args", "", "space-separated args")
-		url := fs.String("url", "", "http url")
-		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
-			fmt.Fprintln(os.Stderr, "usage: liv apps openclaw set-mcp [--profile default] <name> --command <bin> [--args '...']")
-			return 2
-		}
-		if err := apps.SetOpenClawMCP("", *prof, apps.OpenClawMCPView{
-			Name: fs.Arg(0), Command: *command, Args: strings.Fields(*argStr), URL: *url,
-		}); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Printf("Updated OpenClaw[%s] MCP server %s\n", *prof, fs.Arg(0))
-		return 0
-	case "rm-mcp":
-		fs := flag.NewFlagSet("apps openclaw rm-mcp", flag.ContinueOnError)
-		prof := fs.String("profile", "default", "openclaw profile name")
-		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
-			fmt.Fprintln(os.Stderr, "usage: liv apps openclaw rm-mcp [--profile default] <name>")
-			return 2
-		}
-		if err := apps.DeleteOpenClawMCP("", *prof, fs.Arg(0)); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		fmt.Printf("Removed OpenClaw[%s] MCP server %s\n", *prof, fs.Arg(0))
-		return 0
-	default:
-		fmt.Fprintln(os.Stderr, "usage: liv apps openclaw <list|create-profile|set-plugin|set-mcp|rm-mcp>")
+	if len(args) > 0 && args[0] != "list" && args[0] != "ls" {
+		fmt.Fprintf(os.Stderr, "liv apps openclaw: unknown subcommand %q (use `liv apps openclaw list` or edit in `liv ui`)\n", args[0])
 		return 2
 	}
+	ov := apps.LoadOpenClawOverview("")
+	for _, p := range ov.Profiles {
+		fmt.Printf("  %-14s %s  (mcp:%d plugins:%d skills:%d)\n", p.Name, p.Dir, len(p.MCPServers), len(p.Plugins), len(p.Skills))
+	}
+	return 0
 }
 
 // --- Herdr mod checksum & archive export helpers ------------------------------------------------

@@ -64,17 +64,12 @@ func FindRepoRoot(explicit string) (string, error) {
 	}
 	// Saved controller config (~/.config/livery/repo)
 	home, _ := os.UserHomeDir()
-	for _, p := range []string{
-		filepath.Join(home, ".config", "livery", "repo"),
-		filepath.Join(home, ".config", "agent-config", "repo"),
-	} {
-		if b, err := os.ReadFile(p); err == nil {
-			cand := strings.TrimSpace(string(b))
-			if cand != "" {
-				abs, _ := filepath.Abs(ExpandHome(cand))
-				if isRepoDir(abs) {
-					return abs, nil
-				}
+	if b, err := os.ReadFile(filepath.Join(home, ".config", "livery", "repo")); err == nil {
+		cand := strings.TrimSpace(string(b))
+		if cand != "" {
+			abs, _ := filepath.Abs(ExpandHome(cand))
+			if isRepoDir(abs) {
+				return abs, nil
 			}
 		}
 	}

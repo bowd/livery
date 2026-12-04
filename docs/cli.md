@@ -43,7 +43,7 @@ liv claude --dry-run --role builder                   # Inspect resolved argv, e
 | `liv id meta unset <key>` | Remove an agent-controlled metadata key and clear its Herdr terminal label. |
 | `liv id docs [--json]` | List dynamically resolved role/agent markdown docs (`docs/roles/{role}.md`, `docs/agents/{role}.md`, `roles/{role}.md`, `agents/{role}.md`, `docs/agents/{name}.md`, `agents/{name}.md`, explicit `--doc`, and Livery fallbacks). |
 | `liv id handoff <write\|show\|clear>` | Write (`--file` / `--stdin`), display (`--last`), or clear a one-shot handoff note injected on the next session rollover. |
-| `liv agent [ls] [--all] [--json]` | List running Herdr agents and whether any are running older harness binaries (`--all` includes up-to-date agents). |
+| `liv agent [ls] [--stale] [--json]` | List running Herdr agents across local & remote machines (`--stale` filters to agents running older harness binaries). |
 | `liv agent restart [--force] [--detach] [--cancel] <addr...\|all-stale>` | Restart running Herdr agents on updated harness binaries with exact session resume (`--detach` waits for idle in background; `--force` interrupts immediately). |
 
 ---
@@ -99,7 +99,7 @@ All control-plane commands resolve the repository in priority order:
 | `liv env bootstrap <target-id\|--all> [--skillshare] [--harnesses]` | Cross-compile `CGO_ENABLED=0` `liv` for the remote OS/arch and stream atomically to `~/.local/bin/liv` over SSH. |
 | `liv update [all\|harnesses\|skillshare] [--check] [--local] [--target <id>] [--force] [--no-mod] [--json] [harness...]` | Check (`--check`) or update/install harness CLIs and/or `skillshare` across reachable servers (or locally with `harnesses --local`). |
 | `liv apps status [--json]` | Inspect local Herdr, T3 Code, and OpenClaw installations. |
-| `liv apps herdr <list\|sync\|set\|rm\|status\|install-mod\|check-mod\|checksum\|export-mod\|uninstall-mod>` | Manage Herdr launcher programs/templates and the embedded `livery-launcher` & `livery-harnesses` mods. |
-| `liv apps t3 <list\|edit\|rm>` | Inspect or update T3 Code custom provider instances while preserving sensitive env keys. |
-| `liv apps openclaw <list\|create-profile\|set-plugin\|set-mcp\|rm-mcp>` | Manage OpenClaw profiles, plugins, and MCP servers. |
+| `liv apps herdr <list\|sync\|status\|install-mod\|check-mod\|checksum\|export-mod\|uninstall-mod>` | Sync Herdr programs/templates and manage the embedded `livery-launcher` & `livery-harnesses` mods. |
+| `liv apps t3 [list]` | List T3 Code custom provider instances (edit via `liv ui`). |
+| `liv apps openclaw [list]` | List OpenClaw profiles (edit via `liv ui`). |
 | `liv version` | Print `liv` version, commit, and build timestamp. |

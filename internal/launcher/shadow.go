@@ -11,7 +11,7 @@ import (
 	"github.com/bowd/livery/internal/secrets"
 )
 
-const ShimMarker = "# Managed by agent-config launcher"
+const ShimMarker = "# Managed by livery"
 
 var ephemeralShadowSuffixes = []string{"-wal", "-shm", "-journal", ".lock", ".tmp"}
 
@@ -312,7 +312,7 @@ func isExecutableFile(p string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
 }
 
-// ResolveBinary locates a harness executable on PATH (skipping livery/agent-config shims to prevent loops).
+// ResolveBinary locates a harness executable on PATH (skipping livery shims to prevent loops).
 func ResolveBinary(binary string, callerEnv map[string]string) (string, error) {
 	if strings.Contains(binary, "/") || strings.HasPrefix(binary, "~") {
 		exp := secrets.ExpandPath(binary)

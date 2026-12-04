@@ -17,4 +17,4 @@ liv apps herdr install-mod
 liv apps herdr check-mod
 ```
 
-Installs into `~/.config/herdr-app/mods/livery-launcher`, updates `cmd-shift-n` in `~/.config/herdr-app/keys.json` to `mod.open:livery-launcher`, and keeps an `agent-launcher` compatibility alias so `agent-folders` continues working seamlessly.
+Installs into `~/.config/herdr-app/mods/livery-launcher` and updates `cmd-shift-n` in `~/.config/herdr-app/keys.json` to `mod.open:livery-launcher`.

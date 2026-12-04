@@ -17,36 +17,16 @@ import (
 )
 
 func LauncherRoot() string {
-	for _, k := range []string{"LIVERY_ROOT", "AGENT_LAUNCH_ROOT"} {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return secrets.ExpandPath(v)
-		}
+	if v := strings.TrimSpace(os.Getenv("LIVERY_ROOT")); v != "" {
+		return secrets.ExpandPath(v)
 	}
 	home, _ := os.UserHomeDir()
-	rt := filepath.Join(home, ".local", "share", "livery", "runtime", "launchers")
-	if _, err := os.Stat(filepath.Join(rt, "profiles")); err == nil {
-		return rt
-	}
-	liv := filepath.Join(home, ".local", "share", "livery")
-	leg := filepath.Join(home, ".local", "share", "agent-config", "launchers")
-	if _, err := os.Stat(filepath.Join(liv, "profiles")); err == nil {
-		return liv
-	}
-	if _, err := os.Stat(filepath.Join(leg, "profiles")); err == nil {
-		return leg
-	}
-	return rt
+	return filepath.Join(home, ".local", "share", "livery", "runtime", "launchers")
 }
 
 func LocalConfigDirs() []string {
-	var dirs []string
-	for _, k := range []string{"LIVERY_CONFIG_DIR", "AGENT_LAUNCH_CONFIG_DIR"} {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			dirs = append(dirs, secrets.ExpandPath(v))
-		}
-	}
-	if len(dirs) > 0 {
-		return dirs
+	if v := strings.TrimSpace(os.Getenv("LIVERY_CONFIG_DIR")); v != "" {
+		return []string{secrets.ExpandPath(v)}
 	}
 	base := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
 	if base == "" {
@@ -55,32 +35,20 @@ func LocalConfigDirs() []string {
 	} else {
 		base = secrets.ExpandPath(base)
 	}
-	return []string{
-		filepath.Join(base, "agent-config", "launchers"),
-		filepath.Join(base, "livery", "launchers"),
-	}
+	return []string{filepath.Join(base, "livery", "launchers")}
 }
 
 func HomesRoot() string {
-	for _, k := range []string{"LIVERY_HOMES_ROOT", "AGENT_LAUNCH_HOMES_ROOT"} {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return secrets.ExpandPath(v)
-		}
+	if v := strings.TrimSpace(os.Getenv("LIVERY_HOMES_ROOT")); v != "" {
+		return secrets.ExpandPath(v)
 	}
 	home, _ := os.UserHomeDir()
-	// Reuse existing agent-config/homes if already populated so OAuth sessions persist across migration!
-	leg := filepath.Join(home, ".local", "share", "agent-config", "homes")
-	if _, err := os.Stat(leg); err == nil {
-		return leg
-	}
 	return filepath.Join(home, ".local", "share", "livery", "homes")
 }
 
 func BinDir() string {
-	for _, k := range []string{"LIVERY_BIN_DIR", "AGENT_LAUNCH_BIN_DIR"} {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return secrets.ExpandPath(v)
-		}
+	if v := strings.TrimSpace(os.Getenv("LIVERY_BIN_DIR")); v != "" {
+		return secrets.ExpandPath(v)
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".local", "bin")
@@ -115,10 +83,8 @@ func LoadAllProfiles(repoRoot string) map[string]map[string]any {
 	if repoRoot != "" {
 		loadDirInto(filepath.Join(repoRoot, "launchers"), "repo", out)
 	}
-	// 2. Synced legacy + livery managed profile dirs (livery runtime takes precedence over legacy agent-config)
+	// 2. Synced livery managed profile dirs
 	candidates := []string{
-		filepath.Join(home, ".local", "share", "agent-config", "launchers", "profiles"),
-		filepath.Join(home, ".local", "share", "livery", "profiles"),
 		filepath.Join(home, ".local", "share", "livery", "runtime", "launchers", "profiles"),
 		filepath.Join(LauncherRoot(), "profiles"),
 	}

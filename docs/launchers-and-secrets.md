@@ -26,7 +26,7 @@ Each launcher profile chooses one of three `mode` values:
 | Mode | How it works | When to use |
 |---|---|---|
 | `direct` | Runs directly against your default shared harness home (`~/.claude`, `~/.codex`, etc.). | Single-account tools or default native profile. |
-| `shadow` | Creates a lightweight profile home under `~/.local/share/agent-config/homes/<harness>/<id>` that **symlinks** shared `skills/`, `CLAUDE.md` / `AGENTS.md`, hooks, MCP servers, and optional session/memory directories while keeping OAuth tokens, `settings.json` `apiKeyHelper`, and provider configs **strictly isolated**. | Running **Claude Enterprise Gateway + Personal Max** or **OpenAI OAuth + Custom Coding Provider** side-by-side without duplicating skills or losing shared memory! |
+| `shadow` | Creates a lightweight profile home under `~/.local/share/livery/homes/<harness>/<id>` that **symlinks** shared `skills/`, `CLAUDE.md` / `AGENTS.md`, hooks, MCP servers, and optional session/memory directories while keeping OAuth tokens, `settings.json` `apiKeyHelper`, and provider configs **strictly isolated**. | Running **Claude Enterprise Gateway + Personal Max** or **OpenAI OAuth + Custom Coding Provider** side-by-side without duplicating skills or losing shared memory! |
 | `isolated` | Clean standalone home directory with zero symlinks into `~/.claude` or `~/.codex`. | Untrusted experiments, clean-room evals, or strict tenant separation. |
 
 ### Shared Memory & Session Groups (`session_group`)
@@ -39,7 +39,7 @@ liv profile group set claude gateway work
 liv profile group set claude personal personal
 ```
 
-Profiles in the `work` group share `~/.local/share/agent-config/homes/groups/work/...` session/memory state while keeping separate auth tokens and model defaults.
+Profiles in the `work` group share `~/.local/share/livery/homes/groups/work/...` session/memory state while keeping separate auth tokens and model defaults.
 
 ---
 
@@ -75,7 +75,6 @@ What `liv apps herdr install-mod` sets up:
 1. Installs `~/.config/herdr-app/mods/livery-launcher` and `~/.config/herdr-app/mods/livery-harnesses` (verified by SHA-256 bundle manifests in `liv doctor --local` and `liv doctor`).
 2. Binds `cmd-shift-n` → `mod.open:livery-launcher` and `cmd-shift-u` → `mod.open:livery-harnesses` in `~/.config/herdr-app/keys.json`.
 3. Docks the compact `livery-harnesses` fleet status & one-click **`Update`** bar right above the sidebar footer in custom Herdr layouts (matching `liv update harnesses --check` / `liv update harnesses` and `liv agent restart` on the CLI).
-4. Maintains an `agent-launcher` compatibility symlink so companion mods like `agent-folders` continue working seamlessly.
 
 ### The 3-Step Wizard (`Space → Profile → Launch`)
 1. **Space**: Pick any active or recent local/remote Herdr space — or create a new space on any connected machine.
