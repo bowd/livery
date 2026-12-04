@@ -2554,10 +2554,11 @@
     ];
 
     const integDefs = [
-      { key: "emit_shims", label: "Emit shims", hint: "Install ~/.local/bin launcher shims", show: true },
+      { key: "install_harnesses", label: "Auto-install harnesses", hint: "Ensure harness CLIs are installed on bootstrap", show: true },
+      { key: "sync_herdr_templates", label: "Herdr templates", hint: "Sync session templates (~/.config/herdr-core/templates)", show: true },
       { key: "sync_herdr_programs", label: "Herdr programs", hint: "Sync launcher programs into Herdr", show: bundle.is_local || Boolean(editable.sync_herdr_programs) },
-      { key: "sync_herdr_templates", label: "Herdr templates", hint: "Sync session templates into Herdr", show: bundle.is_local || Boolean(editable.sync_herdr_templates) },
       { key: "sync_t3_providers", label: "T3 providers", hint: "Sync provider settings into T3 Code", show: bundle.is_local || Boolean(editable.sync_t3_providers) },
+      { key: "emit_shims", label: "Emit shims", hint: "Install ~/.local/bin launcher shims", show: true },
     ].filter((x) => x.show);
 
     const skills = bundle.skills || [];
@@ -2605,6 +2606,7 @@
               </p>
             </div>
             <div class="row">
+              <button class="btn btn-sm" id="st-settings">Settings</button>
               <button class="btn btn-sm" id="st-doctor">Doctor</button>
               <button class="btn btn-sm" id="st-secrets">Secrets</button>
               <button class="btn btn-sm" id="st-probe">Check host</button>
@@ -2643,7 +2645,10 @@
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">Configuration</h2>
-              <button class="btn btn-sm btn-ghost" id="st-open-mx">Edit in Matrix →</button>
+              <div class="row" style="gap:6px">
+                <button class="btn btn-sm btn-ghost" id="st-cfg-settings">Environment settings</button>
+                <button class="btn btn-sm btn-ghost" id="st-open-mx">Edit in Matrix →</button>
+              </div>
             </div>
 
             ${allProfiles.length ? `
@@ -2686,6 +2691,26 @@
                 ${integDefs.map((ig) => `<button type="button" class="chip ${editable[ig.key] ? "on" : ""}" data-env-integ="${esc(ig.key)}" title="${esc(ig.hint)}">${esc(ig.label)}</button>`).join("")}
               </div>
             </div>
+
+            ${(() => {
+              const dlEntries = Object.entries(editable.herdr_default_launchers || {}).sort(([a], [b]) => a.localeCompare(b));
+              const gitLabel = editable.skillshare_git_remote
+                ? `${editable.skillshare_branch || "env"} (${editable.skillshare_git_remote_explicit ? "custom" : "inherited"})`
+                : (editable.skillshare_git_remote_explicit ? "disabled (opted out)" : "not configured");
+              return `
+                <div class="cfg-section">
+                  <div class="cfg-head">
+                    <span class="cfg-label">Connection &amp; Sync</span>
+                    <button type="button" class="btn btn-sm btn-ghost" id="st-conn-edit" style="padding:2px 8px">Edit</button>
+                  </div>
+                  <div class="chip-wrap">
+                    <span class="ov-pill mono"><span class="ov-pill-src">ssh</span><span>${esc(editable.ssh || bundle.ssh)}</span></span>
+                    <span class="ov-pill mono"><span class="ov-pill-src">git</span><span>${esc(gitLabel)}</span></span>
+                    ${dlEntries.map(([hk, hv]) => `<span class="ov-pill mono"><span class="ov-pill-src">${esc(hk)}</span><span>${esc(hv)}</span></span>`).join("")}
+                    ${(editable.roles || []).map((rl) => `<span class="ov-pill mono"><span class="ov-pill-src">role</span><span>${esc(rl)}</span></span>`).join("")}
+                  </div>
+                </div>`;
+            })()}
           </div>
 
           <div class="card">
@@ -2885,6 +2910,11 @@
     if (revSync) revSync.onclick = () => openSyncModal(tid);
     const missInstall = document.getElementById("st-install-missing");
     if (missInstall) missInstall.onclick = () => confirmInstallSkillshare(tid);
+    const openSettings = () => openEnvSettingsModal(tid, bundle);
+    for (const sid of ["st-settings", "st-cfg-settings", "st-conn-edit"]) {
+      const el = document.getElementById(sid);
+      if (el) el.onclick = openSettings;
+    }
     const openMx = document.getElementById("st-open-mx");
     if (openMx) openMx.onclick = () => goFleet("matrix");
     const bootLiv = document.getElementById("st-boot-liv");
@@ -3604,6 +3634,229 @@
         },
       ],
     });
+  }
+
+  function openEnvSettingsModal(tid, bundle) {
+    const ed = bundle.editable || {};
+    const curSSH = ed.ssh || bundle.ssh || "";
+    const curProvs = new Set(ed.providers || ["claude", "codex"]);
+    const defGit = ed.defaults_skillshare_git_remote || "";
+    const gitExplicit = Boolean(ed.skillshare_git_remote_explicit);
+    const curGit = ed.skillshare_git_remote || "";
+    const initGitMode = !gitExplicit ? "inherit" : (curGit ? "custom" : "disabled");
+    const initBranchPrefix = ed.skillshare_branch_explicit ? (ed.skillshare_branch_prefix || "") : "";
+    const defBranchPrefix = ed.defaults_branch_prefix || "env/";
+    const launchersExplicit = Boolean(ed.herdr_default_launchers_explicit);
+    const curLaunchers = ed.herdr_default_launchers || {};
+    const defLaunchers = ed.defaults_herdr_launchers || {};
+    const byHarness = ed.launchers_by_harness || {};
+    const harnesses = ["claude", "codex", "opencode", "agy"];
+    const defExtCount = (ed.defaults_external || []).length;
+
+    const defLaunchersSummary = Object.keys(defLaunchers).length
+      ? Object.entries(defLaunchers).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join(", ")
+      : "none";
+
+    openModal({
+      title: `Environment settings · ${tid}`,
+      wide: true,
+      bodyHtml: `
+        <div class="field-grid" style="margin-bottom:14px">
+          <div>
+            <label class="field-label">SSH target</label>
+            <div class="row" style="flex-wrap:nowrap">
+              <input id="es-ssh" class="input mono" style="width:100%" value="${esc(curSSH)}" placeholder="local or user@host" />
+              <button type="button" class="btn btn-sm" id="es-probe-btn">Test</button>
+            </div>
+            <div id="es-probe-status" class="xs muted" style="margin-top:4px">Use <code>local</code> for this machine or an SSH host/alias.</div>
+          </div>
+          <div>
+            <label class="field-label">Prompt providers</label>
+            <div class="row" style="gap:10px;padding-top:6px">
+              ${["claude", "codex"].map((p) => `
+                <label class="row small" style="gap:6px;cursor:pointer">
+                  <input type="checkbox" class="es-prov" value="${p}" ${curProvs.has(p) ? "checked" : ""} />
+                  <span class="mono">${p}</span>
+                </label>`).join("")}
+            </div>
+            <div class="xs muted" style="margin-top:6px">Controls compiled <code>CLAUDE.md</code> / <code>AGENTS.md</code>.</div>
+          </div>
+        </div>
+
+        <div class="cfg-section" style="padding:12px 0;border-top:1px solid var(--border)">
+          <div class="cfg-head" style="margin-bottom:8px">
+            <span class="cfg-label">Skillshare Git Sync</span>
+            <span class="xs mono subtle" id="es-branch-preview">${esc(ed.skillshare_branch || "")}</span>
+          </div>
+          <div class="field-grid">
+            <div>
+              <label class="field-label">Remote mode</label>
+              <select id="es-git-mode" class="input" style="width:100%">
+                <option value="inherit" ${initGitMode === "inherit" ? "selected" : ""}>Inherit default (${esc(defGit || "disabled")})</option>
+                <option value="disabled" ${initGitMode === "disabled" ? "selected" : ""}>Disabled (opt out on this host)</option>
+                <option value="custom" ${initGitMode === "custom" ? "selected" : ""}>Custom remote URL</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Branch prefix <span class="subtle">(blank = inherit ${esc(defBranchPrefix)})</span></label>
+              <input id="es-branch-prefix" class="input mono" style="width:100%" value="${esc(initBranchPrefix)}" placeholder="${esc(defBranchPrefix)}" />
+            </div>
+          </div>
+          <div id="es-git-url-wrap" style="margin-top:10px;${initGitMode === "custom" ? "" : "display:none"}">
+            <label class="field-label">Custom Git remote URL</label>
+            <input id="es-git-url" class="input mono" style="width:100%" value="${esc(curGit)}" placeholder="git@github.com:user/skillshare-repo.git" />
+          </div>
+        </div>
+
+        <div class="cfg-section" style="padding:12px 0;border-top:1px solid var(--border)">
+          <div class="cfg-head" style="margin-bottom:8px">
+            <span class="cfg-label">Default Harness Launchers</span>
+            <select id="es-dl-mode" class="input" style="padding:4px 10px;font-size:12.5px">
+              <option value="inherit" ${!launchersExplicit ? "selected" : ""}>Inherit defaults (${esc(defLaunchersSummary)})</option>
+              <option value="custom" ${launchersExplicit ? "selected" : ""}>Custom per host</option>
+            </select>
+          </div>
+          <div id="es-dl-grid" class="field-grid" style="${launchersExplicit ? "" : "display:none"}">
+            ${harnesses.map((h) => {
+              const opts = byHarness[h] || [];
+              const curVal = curLaunchers[h] || "";
+              const hasCur = !curVal || opts.some((o) => o.id === curVal);
+              return `
+                <div>
+                  <label class="field-label mono">${esc(h)}</label>
+                  <select class="input mono es-dl-sel" data-harness="${esc(h)}" style="width:100%">
+                    <option value="">(none)</option>
+                    ${opts.map((o) => `<option value="${esc(o.id)}" ${curVal === o.id ? "selected" : ""}>${esc(o.id)} (${esc(o.profile)})</option>`).join("")}
+                    ${!hasCur ? `<option value="${esc(curVal)}" selected>${esc(curVal)}</option>` : ""}
+                  </select>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>
+
+        <div class="cfg-section" style="padding:12px 0;border-top:1px solid var(--border)">
+          <div class="cfg-head" style="margin-bottom:8px"><span class="cfg-label">Integrations</span></div>
+          <div class="row" style="gap:14px;flex-wrap:wrap">
+            ${[
+              ["install_harnesses", "Auto-install harnesses"],
+              ["sync_herdr_templates", "Sync Herdr templates"],
+              ["sync_herdr_programs", "Sync Herdr programs"],
+              ["sync_t3_providers", "Sync T3 providers"],
+              ["emit_shims", "Emit ~/.local/bin shims"],
+            ].map(([k, lbl]) => `
+              <label class="row small" style="gap:6px;cursor:pointer">
+                <input type="checkbox" class="es-bool" data-key="${k}" ${ed[k] ? "checked" : ""} />
+                <span>${esc(lbl)}</span>
+              </label>`).join("")}
+          </div>
+        </div>
+
+        <div class="field-grid" style="padding-top:12px;border-top:1px solid var(--border)">
+          <div>
+            <label class="field-label">Roles <span class="subtle">(comma-separated)</span></label>
+            <input id="es-roles" class="input mono" style="width:100%" value="${esc((ed.roles || []).join(", "))}" placeholder="workstation, dev" />
+          </div>
+          <div>
+            <label class="field-label">Host external patterns <span class="subtle">${defExtCount ? `(+${defExtCount} inherited)` : ""}</span></label>
+            <input id="es-external" class="input mono" style="width:100%" value="${esc((ed.external || []).join(", "))}" placeholder="mcp:ide-*, skill:local-*" />
+          </div>
+        </div>
+      `,
+      buttons: [
+        {
+          label: "Remove environment…",
+          cls: "btn btn-bad",
+          close: false,
+          onClick: () => confirmRemoveHost(tid),
+        },
+        { label: "Cancel", cls: "btn" },
+        {
+          label: "Save settings",
+          cls: "btn btn-pri",
+          close: false,
+          onClick: async () => {
+            const csv = (v) => v.split(",").map((x) => x.trim()).filter(Boolean);
+            const sshVal = document.getElementById("es-ssh").value.trim();
+            if (!sshVal) { toast("SSH target is required", "err"); return; }
+            const provs = [...document.querySelectorAll(".es-prov:checked")].map((el) => el.value);
+            if (!provs.length) { toast("Select at least one prompt provider", "err"); return; }
+
+            const patch = {
+              ssh: sshVal,
+              providers: provs,
+              roles: csv(document.getElementById("es-roles").value),
+              external: csv(document.getElementById("es-external").value),
+            };
+            for (const el of document.querySelectorAll(".es-bool")) {
+              patch[el.dataset.key] = Boolean(el.checked);
+            }
+
+            const gitMode = document.getElementById("es-git-mode").value;
+            if (gitMode === "inherit") {
+              patch.skillshare_git_remote = null;
+            } else if (gitMode === "disabled") {
+              patch.skillshare_git_remote = "";
+            } else {
+              const u = document.getElementById("es-git-url").value.trim();
+              if (!u) { toast("Enter a custom Git remote URL or pick Disabled/Inherit", "err"); return; }
+              patch.skillshare_git_remote = u;
+            }
+
+            const bp = document.getElementById("es-branch-prefix").value.trim();
+            patch.skillshare_branch_prefix = bp === "" ? null : bp;
+
+            const dlMode = document.getElementById("es-dl-mode").value;
+            if (dlMode === "inherit") {
+              patch.herdr_default_launchers = null;
+            } else {
+              const dlMap = {};
+              for (const sel of document.querySelectorAll(".es-dl-sel")) {
+                if (sel.value) dlMap[sel.dataset.harness] = sel.value;
+              }
+              patch.herdr_default_launchers = dlMap;
+            }
+
+            try {
+              const res = await apiPost(`/api/targets/${encodeURIComponent(tid)}/config`, { patch });
+              if (res.bundle) state.bundles[tid] = res.bundle;
+              closeModal();
+              toast(`Saved settings for ${tid}`, "ok");
+              await loadBundle(tid, true);
+              await refreshState(true);
+            } catch (err) {
+              toast(err.message, "err");
+            }
+          },
+        },
+      ],
+    });
+
+    const gitModeSel = document.getElementById("es-git-mode");
+    const gitUrlWrap = document.getElementById("es-git-url-wrap");
+    gitModeSel.onchange = () => {
+      gitUrlWrap.style.display = gitModeSel.value === "custom" ? "" : "none";
+    };
+    const dlModeSel = document.getElementById("es-dl-mode");
+    const dlGrid = document.getElementById("es-dl-grid");
+    dlModeSel.onchange = () => {
+      dlGrid.style.display = dlModeSel.value === "custom" ? "" : "none";
+    };
+    document.getElementById("es-probe-btn").onclick = async () => {
+      const sshVal = document.getElementById("es-ssh").value.trim();
+      const stEl = document.getElementById("es-probe-status");
+      if (!sshVal) return;
+      stEl.textContent = `Probing ${sshVal}…`;
+      try {
+        const res = await apiPost("/api/env/probe", { ssh: sshVal, id: tid });
+        if (res.probe?.ok) {
+          stEl.innerHTML = `<span class="tag tag-ok">${esc(res.probe.os)}/${esc(res.probe.arch)} · ${esc(res.probe.liv_version || "liv not installed")}</span>`;
+        } else {
+          stEl.innerHTML = `<span class="tag tag-bad">${esc(res.probe?.error || "unreachable")}</span>`;
+        }
+      } catch (err) {
+        stEl.textContent = err.message;
+      }
+    };
   }
 
   async function openAddEnvModal() {

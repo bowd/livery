@@ -165,6 +165,29 @@ func TestInventoryCommentPreservingEditAndRollback(t *testing.T) {
 	if _, err := repo2.Target("dev@sandbox"); err != nil {
 		t.Fatalf("newly added target missing: %v", err)
 	}
+	// Update ssh & herdr_default_launchers cleanly
+	if _, err := UpdateTargetInInventory(root, "dev@sandbox", map[string]any{
+		"ssh":                     "dev@sandbox-new",
+		"herdr_default_launchers": map[string]string{"claude": "claude-gateway"},
+		"install_harnesses":       true,
+	}); err != nil {
+		t.Fatalf("UpdateTargetInInventory ssh/defaults: %v", err)
+	}
+	repo2b, err := LoadRepo(root)
+	if err != nil {
+		t.Fatalf("LoadRepo after ssh update: %v", err)
+	}
+	sb, err := repo2b.Target("dev@sandbox")
+	if err != nil || sb.SSH != "dev@sandbox-new" || sb.HerdrDefaultLaunchers["claude"] != "claude-gateway" || !sb.InstallHarnesses {
+		t.Fatalf("unexpected updated target: %+v, err=%v", sb, err)
+	}
+	// Clearing herdr_default_launchers via nil removes per-target override
+	if _, err := UpdateTargetInInventory(root, "dev@sandbox", map[string]any{
+		"herdr_default_launchers": nil,
+	}); err != nil {
+		t.Fatalf("clear herdr_default_launchers: %v", err)
+	}
+
 	if err := RemoveTargetFromInventory(root, "dev@sandbox"); err != nil {
 		t.Fatalf("RemoveTargetFromInventory: %v", err)
 	}

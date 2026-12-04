@@ -163,9 +163,14 @@ func TestMetaUIEndpointsSecurityAndEnvCRUD(t *testing.T) {
 		t.Fatalf("bundle status=%d", resp.StatusCode)
 	}
 	resp, body = doReq(t, "POST", base+"/api/targets/ops@server/config", csrf, base, map[string]any{
-		"patch": map[string]any{"skillshare_targets": []string{"claude", "codex", "opencode"}},
+		"patch": map[string]any{
+			"ssh":                     "ops@server-v2",
+			"skillshare_targets":      []string{"claude", "codex", "opencode"},
+			"install_harnesses":       true,
+			"herdr_default_launchers": map[string]string{"claude": "claude-gateway"},
+		},
 	})
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"ssh":"ops@server-v2"`) || !strings.Contains(string(body), `"install_harnesses":true`) {
 		t.Fatalf("config edit status=%d body=%s", resp.StatusCode, body)
 	}
 

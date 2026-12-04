@@ -92,6 +92,9 @@ All control-plane commands resolve the repository in priority order:
 | `liv secret status [--target <id>]` | Verify cross-host secret existence AND exact byte parity using salted `HMAC-SHA256` digests. |
 | `liv secret sync [--target <id>]` | Push required `store:` secrets from local Keychain/store to remote hosts over SSH stdin (`0600`). |
 | `liv secret import-t3 [--dry-run]` | Import API keys configured in local T3 Code settings into `store:` secrets. |
+| `liv env [ls] [--json]` | List configured environments in `inventory.toml` with SSH target, profiles, effective harnesses, and Git branch. |
+| `liv env show <id> [--json]` | Show full configuration, integrations, default launchers, Git sync settings, and assigned counts for an environment. |
+| `liv env edit <id> [flags]` | Edit an environment (`--ssh`, `--profiles`/`--add-profile`/`--rm-profile`, `--targets`, `--mode`, `--git-remote`, `--default-launcher`, `--install-harnesses`, etc.). |
 | `liv env discover [--json]` | Discover candidate hosts from local, Herdr (`hc machine ls`), Tailscale, and `~/.ssh/config`. |
 | `liv env probe <ssh-or-local> [--json]` | Zero-prereq POSIX SSH probe reporting OS/arch, NixOS, harnesses, `liv`/`skillshare` versions, and existing skills. |
 | `liv env add <ssh-or-local> [--id <id>] [--profiles ...] [--targets ...]` | Probe and add an environment to `inventory.toml`. |

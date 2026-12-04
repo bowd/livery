@@ -967,6 +967,40 @@ func (s *Server) buildBundleJSON(repo *model.Repo, t *model.Target) (map[string]
 		unObj = un
 	}
 
+	rawFields, _ := model.RawTargetFields(repo.Root, t.ID)
+	defaultsMap := model.InventoryDefaults(repo.Root)
+	ownExt, defExt := model.TargetOwnExternal(repo.Root, t.ID)
+	_, gitExplicit := rawFields["skillshare_git_remote"]
+	_, branchPrefixExplicit := rawFields["skillshare_branch_prefix"]
+	_, launchersExplicit := rawFields["herdr_default_launchers"]
+	defGitRemote, _ := defaultsMap["skillshare_git_remote"].(string)
+	defBranchPrefix, _ := defaultsMap["skillshare_branch_prefix"].(string)
+	defLaunchers := map[string]string{}
+	if dm, ok := defaultsMap["herdr_default_launchers"].(map[string]any); ok {
+		for k, v := range dm {
+			if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+				defLaunchers[k] = s
+			}
+		}
+	}
+	launchersByHarness := map[string][]map[string]string{}
+	launcherIDs := make([]string, 0, len(repo.Launchers))
+	for lid := range repo.Launchers {
+		launcherIDs = append(launcherIDs, lid)
+	}
+	sort.Strings(launcherIDs)
+	for _, lid := range launcherIDs {
+		sp := repo.Launchers[lid]
+		launchersByHarness[sp.Harness] = append(launchersByHarness[sp.Harness], map[string]string{
+			"id":      lid,
+			"profile": sp.Profile,
+		})
+	}
+	tgtLaunchers := map[string]string{}
+	for k, v := range t.HerdrDefaultLaunchers {
+		tgtLaunchers[k] = v
+	}
+
 	return map[string]any{
 		"id":                     t.ID,
 		"ssh":                    t.SSH,
@@ -988,14 +1022,30 @@ func (s *Server) buildBundleJSON(repo *model.Repo, t *model.Target) (map[string]
 		"overlays":               nonNilSliceAny(ovList),
 		"skillshare_config_yaml": string(cfgBytes),
 		"editable": map[string]any{
-			"providers":            nonNilStrings(t.Providers),
-			"profiles":             nonNilStrings(t.Profiles),
-			"add":                  nonNilStrings(t.Add),
-			"remove":               nonNilStrings(t.Remove),
-			"emit_shims":           t.EmitShims,
-			"sync_herdr_programs":  t.SyncHerdrPrograms,
-			"sync_herdr_templates": t.SyncHerdrTemplates,
-			"sync_t3_providers":    t.SyncT3Providers,
+			"ssh":                             t.SSH,
+			"providers":                       nonNilStrings(t.Providers),
+			"profiles":                        nonNilStrings(t.Profiles),
+			"roles":                           nonNilStrings(t.Roles),
+			"external":                        nonNilStrings(ownExt),
+			"defaults_external":               nonNilStrings(defExt),
+			"add":                             nonNilStrings(t.Add),
+			"remove":                          nonNilStrings(t.Remove),
+			"install_harnesses":               t.InstallHarnesses,
+			"emit_shims":                      t.EmitShims,
+			"sync_herdr_programs":             t.SyncHerdrPrograms,
+			"sync_herdr_templates":            t.SyncHerdrTemplates,
+			"sync_t3_providers":               t.SyncT3Providers,
+			"skillshare_git_remote":           t.SkillshareGitRemote,
+			"skillshare_git_remote_explicit":  gitExplicit,
+			"defaults_skillshare_git_remote":  strings.TrimSpace(defGitRemote),
+			"skillshare_branch":               t.SkillshareBranch(),
+			"skillshare_branch_prefix":        t.SkillshareBranchPrefix,
+			"skillshare_branch_explicit":      branchPrefixExplicit,
+			"defaults_branch_prefix":          strings.TrimSpace(defBranchPrefix),
+			"herdr_default_launchers":         tgtLaunchers,
+			"herdr_default_launchers_explicit": launchersExplicit,
+			"defaults_herdr_launchers":        defLaunchers,
+			"launchers_by_harness":            launchersByHarness,
 		},
 	}, nil
 }
@@ -1030,6 +1080,15 @@ func (s *Server) apiTargetConfig(w http.ResponseWriter, r *http.Request, tid str
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	for _, k := range changed {
+		if k == "ssh" {
+			s.slots.InvalidateTarget(tid)
+			s.mu.Lock()
+			delete(s.probeCache, tid)
+			s.mu.Unlock()
+			break
+		}
 	}
 	s.slots.InvalidatePreviewTarget(tid)
 	s.invalidateSyncCache(tid)

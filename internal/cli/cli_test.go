@@ -295,3 +295,119 @@ profiles = []
 		t.Fatalf("source promote = (rc=%d, %s)", rc, out)
 	}
 }
+
+func TestEnvListShowEditCLI(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("LIVERY_CONTEXT", "")
+	root := t.TempDir()
+	inv := `[defaults]
+provider_prompt_files = { claude = "~/.claude/CLAUDE.md", codex = "~/.codex/AGENTS.md" }
+skillshare_root = "~/.local/share/livery/skillshare"
+skillshare_mode = "merge"
+skillshare_git_remote = "https://example.com/org/skills.git"
+
+[[target]]
+id = "dev@macbook"
+ssh = "local"
+providers = ["claude", "codex"]
+profiles = ["base"]
+
+[[target]]
+id = "ops@box"
+ssh = "ops@box"
+providers = ["claude", "codex"]
+profiles = ["base"]
+`
+	if err := os.WriteFile(filepath.Join(root, "inventory.toml"), []byte(inv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"base", "workstation"} {
+		if err := os.WriteFile(filepath.Join(root, "profiles", p+".toml"), []byte("id = \""+p+"\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "launchers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "launchers", "claude-gateway.toml"), []byte("id = \"claude-gateway\"\nharness = \"claude\"\nprofile = \"gateway\"\nauth_mode = \"oauth\"\nmode = \"direct\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "launchers", "codex-gateway.toml"), []byte("id = \"codex-gateway\"\nharness = \"codex\"\nprofile = \"gateway\"\nauth_mode = \"oauth\"\nmode = \"direct\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. `liv env` (default = ls) & `liv env ls --json`
+	rc, out := captureStdout(t, func() int { return Run([]string{"env", "ls", "--json", "--repo", root}) })
+	if rc != 0 || !strings.Contains(out, `"id": "ops@box"`) || !strings.Contains(out, `"env/ops-box"`) {
+		t.Fatalf("env ls --json = (rc=%d, %s)", rc, out)
+	}
+
+	// 2. `liv env show ops@box --json` (id BEFORE flags!)
+	rc, out = captureStdout(t, func() int { return Run([]string{"env", "show", "ops@box", "--json", "--repo", root}) })
+	if rc != 0 || !strings.Contains(out, `"ssh": "ops@box"`) || !strings.Contains(out, `"skillshare_git_explicit": false`) {
+		t.Fatalf("env show = (rc=%d, %s)", rc, out)
+	}
+
+	// 3. `liv env edit ops@box ...` (update ssh, profiles, targets, mode, git-remote opt-out, default-launcher, install-harnesses)
+	rc, out = captureStdout(t, func() int {
+		return Run([]string{
+			"env", "edit", "ops@box",
+			"--ssh", "ops@box-new",
+			"--add-profile", "workstation",
+			"--targets", "claude,codex,opencode",
+			"--mode", "copy",
+			"--git-remote", "none",
+			"--default-launcher", "claude=claude-gateway,codex=codex-gateway",
+			"--install-harnesses", "true",
+			"--roles", "server,prod",
+			"--repo", root,
+			"--json",
+		})
+	})
+	if rc != 0 || !strings.Contains(out, `"ok": true`) {
+		t.Fatalf("env edit = (rc=%d, %s)", rc, out)
+	}
+
+	// 4. Verify via `liv env show ops@box --json`
+	rc, out = captureStdout(t, func() int { return Run([]string{"env", "show", "ops@box", "--json", "--repo", root}) })
+	if rc != 0 {
+		t.Fatalf("env show after edit rc=%d", rc)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode env show json: %v\n%s", err, out)
+	}
+	if doc["ssh"] != "ops@box-new" || doc["skillshare_mode"] != "copy" || doc["install_harnesses"] != true || doc["skillshare_git_remote"] != "" || doc["skillshare_git_explicit"] != true {
+		t.Fatalf("unexpected edited env doc: %+v", doc)
+	}
+	dls, _ := doc["herdr_default_launchers"].(map[string]any)
+	if dls["claude"] != "claude-gateway" || dls["codex"] != "codex-gateway" {
+		t.Fatalf("unexpected herdr_default_launchers: %+v", dls)
+	}
+	// Verify env-overrides/ops@box.yaml was kept in lockstep too!
+	ovBytes, err := os.ReadFile(filepath.Join(root, "env-overrides", "ops@box.yaml"))
+	if err != nil || !strings.Contains(string(ovBytes), "opencode") || !strings.Contains(string(ovBytes), "mode: copy") {
+		t.Fatalf("expected env-overrides/ops@box.yaml synced, err=%v content=%s", err, string(ovBytes))
+	}
+
+	// 5. `--rm-profile` + `--git-remote inherit` + `--default-launcher inherit`
+	rc, _ = captureStdout(t, func() int {
+		return Run([]string{
+			"env", "edit", "ops@box",
+			"--rm-profile", "workstation",
+			"--git-remote", "inherit",
+			"--default-launcher", "inherit",
+			"--repo", root,
+		})
+	})
+	if rc != 0 {
+		t.Fatalf("env edit inherit rc=%d", rc)
+	}
+	rc, out = captureStdout(t, func() int { return Run([]string{"env", "show", "ops@box", "--json", "--repo", root}) })
+	if rc != 0 || !strings.Contains(out, `"skillshare_git_remote": "https://example.com/org/skills.git"`) || !strings.Contains(out, `"skillshare_git_explicit": false`) {
+		t.Fatalf("expected git remote inherited back, got rc=%d out=%s", rc, out)
+	}
+}

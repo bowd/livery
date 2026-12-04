@@ -12,27 +12,29 @@ import (
 )
 
 var AllowedTargetEditKeys = map[string]bool{
-	"providers":               true,
-	"profiles":                true,
-	"roles":                   true,
-	"add":                     true,
-	"remove":                  true,
-	"external":                true,
-	"skillshare_targets":      true,
-	"skillshare_mode":         true,
-	"skillshare_manage_mcp":   true,
-	"skillshare_manage_hooks": true,
+	"ssh":                      true,
+	"providers":                true,
+	"profiles":                 true,
+	"roles":                    true,
+	"add":                      true,
+	"remove":                   true,
+	"external":                 true,
+	"skillshare_targets":       true,
+	"skillshare_mode":          true,
+	"skillshare_manage_mcp":    true,
+	"skillshare_manage_hooks":  true,
 	"skillshare_bin":           true,
 	"skillshare_root":          true,
 	"skillshare_git_remote":    true,
 	"skillshare_branch_prefix": true,
 	"install_launcher_cli":     true,
-	"install_harnesses":       true,
-	"emit_shims":              true,
-	"sync_herdr_mod":          true,
-	"sync_herdr_programs":     true,
-	"sync_herdr_templates":    true,
-	"sync_t3_providers":       true,
+	"install_harnesses":        true,
+	"emit_shims":               true,
+	"sync_herdr_mod":           true,
+	"sync_herdr_programs":      true,
+	"sync_herdr_templates":     true,
+	"sync_t3_providers":        true,
+	"herdr_default_launchers":  true,
 }
 
 var (
@@ -169,6 +171,34 @@ func validateTargetPatch(patch map[string]any) (map[string]any, error) {
 			continue
 		}
 		switch k {
+		case "ssh":
+			s := strings.TrimSpace(fmt.Sprint(v))
+			if s == "" {
+				return nil, Errf("ssh cannot be empty (use 'local' or 'user@host')")
+			}
+			clean[k] = s
+		case "herdr_default_launchers":
+			m := map[string]string{}
+			switch raw := v.(type) {
+			case map[string]string:
+				for hk, hv := range raw {
+					hk, hv = strings.TrimSpace(hk), strings.TrimSpace(hv)
+					if hk != "" && hv != "" {
+						m[hk] = hv
+					}
+				}
+			case map[string]any:
+				for hk, hv := range raw {
+					hk = strings.TrimSpace(hk)
+					hs := strings.TrimSpace(fmt.Sprint(hv))
+					if hk != "" && hv != nil && hs != "" {
+						m[hk] = hs
+					}
+				}
+			default:
+				return nil, Errf("herdr_default_launchers must be a map")
+			}
+			clean[k] = m
 		case "skillshare_mode":
 			s := fmt.Sprint(v)
 			if !containsStr(SkillshareModes, s) {
@@ -506,6 +536,18 @@ func RawTargetFields(repoRoot, targetID string) (map[string]any, error) {
 		}
 	}
 	return nil, Errf("unknown target %q", targetID)
+}
+
+// InventoryDefaults returns the raw [defaults] table from inventory.toml.
+func InventoryDefaults(repoRoot string) map[string]any {
+	inv, err := LoadTOMLMap(filepath.Join(repoRoot, "inventory.toml"))
+	if err != nil {
+		return map[string]any{}
+	}
+	if d, ok := inv["defaults"].(map[string]any); ok {
+		return d
+	}
+	return map[string]any{}
 }
 
 func nonNilSlice(s []string) []string {
