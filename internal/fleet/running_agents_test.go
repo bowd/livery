@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -220,5 +221,132 @@ func TestBuildResumeArgvWithProfileEnvAndLegacyShims(t *testing.T) {
 		if bgShellOnlyStatusRe.MatchString(m) {
 			t.Fatalf("did not expect bgShellOnlyStatusRe to match %q", m)
 		}
+	}
+}
+
+func TestExtractSemverFromBinRealpath(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"/Users/dev/.local/share/claude/versions/2.1.336", "2.1.336"},
+		{"/home/dev/.codex/packages/standalone/releases/0.174.0-x86_64-unknown-linux-musl/bin/codex", "0.174.0"},
+		{"/Users/dev/.codex/packages/standalone/releases/v0.174.0-aarch64-apple-darwin/bin/codex", "0.174.0"},
+		{"/Users/dev/.local/bin/agy", ""},
+		{"/home/dev/.opencode/bin/opencode", ""},
+	}
+	for _, tc := range cases {
+		if got := extractSemverFromBinRealpath(tc.in); got != tc.want {
+			t.Errorf("extractSemverFromBinRealpath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestParseLsofFpnAndProbeOutput(t *testing.T) {
+	lsofTxt := strings.Join([]string{
+		"p42970",
+		"n/Users/dev/.codex/logs_2.sqlite-shm",
+		"n/Users/dev/.codex/packages/standalone/releases/0.174.0-aarch64-apple-darwin/bin/codex",
+		"n/Users/dev/.codex/state_5.sqlite-wal",
+		"p43659",
+		"n/Users/dev/.local/bin/agy",
+	}, "\n")
+	exes := parseLsofFpn(lsofTxt, func(p string) string {
+		if isHarnessExecutablePath(p) {
+			return p
+		}
+		return ""
+	})
+	if exes[42970] != "/Users/dev/.codex/packages/standalone/releases/0.174.0-aarch64-apple-darwin/bin/codex" {
+		t.Fatalf("unexpected codex exe: %q", exes[42970])
+	}
+	if exes[43659] != "/Users/dev/.local/bin/agy" {
+		t.Fatalf("unexpected agy exe: %q", exes[43659])
+	}
+
+	lsofSess := strings.Join([]string{
+		"p100",
+		"n/Users/dev/.codex/sessions/2026/12/04/rollout-2026-12-04T10-00-00-01a230be-569c-7723-8a8c-0c555beee09a.jsonl",
+		"p200",
+		"n/Users/dev/.gemini/antigravity-cli/conversations/997c1a6e-b154-4c76-967d-eee793c65806.db-wal",
+	}, "\n")
+	sess := parseLsofFpn(lsofSess, extractSessionIDFromOpenPath)
+	if sess[100] != "01a230be-569c-7723-8a8c-0c555beee09a" {
+		t.Fatalf("codex sess = %q", sess[100])
+	}
+	if sess[200] != "997c1a6e-b154-4c76-967d-eee793c65806" {
+		t.Fatalf("agy sess = %q", sess[200])
+	}
+
+	// Batched Linux + remote macOS probe output with shell-wrapped REALPID remapping
+	probeOut := strings.Join([]string{
+		"NOW=2000",
+		"BIN|claude|/home/dev/.local/bin/claude|/home/dev/.local/share/claude/versions/2.1.336|1500|2.1.336",
+		"REALPID|10|11",
+		"EXE|10|11|/home/dev/.local/share/claude/versions/2.1.332",
+		"AGE|11|120",
+		"PROF|10|gateway",
+		"SESS|10|75e626bd-10ec-4508-a603-c7afd12ed1dd",
+		"MAP|20|21",
+		"EXER|21|/Users/dev/.local/bin/agy",
+		"ETMAC|21|01:00",
+		"PROFR|21|work",
+		"SESSR|21|997c1a6e-b154-4c76-967d-eee793c65806",
+	}, "\n")
+	pr := parseProbeOutput(probeOut, 2000)
+	if pr.Bins["claude"].Version != "2.1.336" {
+		t.Fatalf("claude bin ver = %q", pr.Bins["claude"].Version)
+	}
+	p10 := pr.Procs[10]
+	if p10.RealPID != 11 || p10.AgeS != 120 || p10.Start != 1880 || p10.Profile != "gateway" || p10.SessionID != "75e626bd-10ec-4508-a603-c7afd12ed1dd" {
+		t.Fatalf("unexpected p10: %+v", p10)
+	}
+	p20 := pr.Procs[20]
+	if p20.Exe != "/Users/dev/.local/bin/agy" || p20.AgeS != 60 || p20.Start != 1940 || p20.Profile != "work" || p20.SessionID != "997c1a6e-b154-4c76-967d-eee793c65806" {
+		t.Fatalf("unexpected p20: %+v", p20)
+	}
+}
+
+func TestRemoteProbeScriptValidShellAndVerFromReal(t *testing.T) {
+	for _, includeResume := range []bool{false, true} {
+		script := buildRemoteProbeScript([]int{101, 202}, []string{"claude", "codex"}, includeResume)
+		if strings.Contains(script, "%!") {
+			t.Fatalf("fmt.Sprintf error in remote probe script (resume=%v)", includeResume)
+		}
+		cmd := exec.Command("sh", "-n")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sh -n failed (resume=%v): %v\n%s", includeResume, err, string(out))
+		}
+	}
+
+	// Verify pure-POSIX ver_from_real matches both claude and codex release paths
+	checkSh := `
+ver_from_real() {
+  case "$1" in
+    */versions/*) s=${1##*/versions/} ;;
+    */releases/*) s=${1##*/releases/} ;;
+    *) return 0 ;;
+  esac
+  s=${s#v}
+  s=${s%%/*}
+  s=${s%%-*}
+  s=${s%%+*}
+  case "$s" in
+    *[!0-9.]*|""|*..*|.*|*.) ;;
+    *.*.*) printf '%s\n' "$s" ;;
+  esac
+}
+printf '%s|%s|%s\n' \
+  "$(ver_from_real /home/dev/.local/share/claude/versions/2.1.336)" \
+  "$(ver_from_real /home/dev/.codex/packages/standalone/releases/0.174.0-x86_64-unknown-linux-musl/bin/codex)" \
+  "$(ver_from_real /home/dev/.local/bin/agy)"
+`
+	out, err := exec.Command("sh", "-c", checkSh).CombinedOutput()
+	if err != nil {
+		t.Fatalf("ver_from_real sh test failed: %v\n%s", err, string(out))
+	}
+	if got := strings.TrimSpace(string(out)); got != "2.1.336|0.174.0|" {
+		t.Fatalf("ver_from_real output = %q, want %q", got, "2.1.336|0.174.0|")
 	}
 }

@@ -1209,8 +1209,9 @@ Commands:
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		latest := fleet.FetchLatestHarnessVersions(ctx)
-		agents := fleet.CheckRunningAgents(ctx, latest)
+		agents := fleet.CheckRunningAgentsWithOptions(ctx, nil, fleet.CheckAgentsOptions{
+			IncludeResumeInfo: *jsonOut,
+		})
 		if *jsonOut {
 			if *staleOnly {
 				filtered := make([]fleet.RunningAgent, 0)
@@ -1298,7 +1299,7 @@ Commands:
 		for _, a := range targets {
 			if a == "all-stale" || a == "all" {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				agents := fleet.CheckRunningAgents(ctx, nil)
+				agents := fleet.CheckRunningAgentsWithOptions(ctx, nil, fleet.CheckAgentsOptions{IncludeResumeInfo: false})
 				cancel()
 				for _, ag := range agents {
 					if (a == "all" || ag.Stale) && !seen[ag.Address] {

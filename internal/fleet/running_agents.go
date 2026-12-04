@@ -1,9 +1,7 @@
 package fleet
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -223,6 +221,9 @@ func mapHerdrAgentToHarness(agentName, fgName string, fgArgv []string) string {
 		if h := check(base); h != "" {
 			return h
 		}
+		if strings.Contains(fgArgv[0], "/claude/versions/") {
+			return "claude"
+		}
 	}
 	return ""
 }
@@ -296,377 +297,6 @@ type procMeta struct {
 	SessionID string
 	Profile   string
 	Argv      []string
-}
-
-func probeMachineProcs(ctx context.Context, hcBin, machine string, pids []int) machineProcProbe {
-	res := machineProcProbe{
-		Bins:  map[string]binMeta{},
-		Procs: map[int]procMeta{},
-	}
-	var pidStrs []string
-	for _, p := range pids {
-		if p > 0 {
-			pidStrs = append(pidStrs, strconv.Itoa(p))
-		}
-	}
-	pidList := strings.Join(pidStrs, " ")
-	pidCSV := strings.Join(pidStrs, ",")
-
-	script := fmt.Sprintf(`set -u
-export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.claude/local:$HOME/.codex/packages/standalone/current/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-NOW=$(date +%%s)
-printf 'NOW=%%s\n' "$NOW"
-find_real() {
-  n="$1"
-  IFS=:
-  for d in $PATH; do
-    [ -n "$d" ] || continue
-    p="$d/$n"
-    if [ -f "$p" ] && [ -x "$p" ]; then
-      if ! head -c 256 "$p" 2>/dev/null | grep -q "Managed by livery"; then
-        printf '%%s\n' "$p"
-        unset IFS
-        return 0
-      fi
-    fi
-  done
-  unset IFS
-  return 1
-}
-resolve_link() {
-  p="$1"
-  readlink -f "$p" 2>/dev/null || python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$p" 2>/dev/null || printf '%%s\n' "$p"
-}
-file_mtime() {
-  p="$1"
-  if [ "$OS" = "darwin" ]; then
-    stat -L -f '%%m' "$p" 2>/dev/null || echo 0
-  else
-    stat -L -c '%%Y' "$p" 2>/dev/null || echo 0
-  fi
-}
-for h in claude codex agy opencode; do
-  if B=$(find_real "$h"); then
-    R=$(resolve_link "$B")
-    M=$(file_mtime "$B")
-    V=$("$B" --version 2>&1 | head -n 1 || true)
-    printf 'BIN|%%s|%%s|%%s|%%s|%%s\n' "$h" "$B" "$R" "$M" "$V"
-  fi
-done
-find_claude_session() {
-  pid="$1"
-  for sf in "$HOME/.claude/sessions/$pid.json" "$HOME"/.local/share/livery/homes/claude/*/sessions/"$pid.json"; do
-    if [ -f "$sf" ]; then
-      s=$(sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -n 1 || true)
-      if [ -n "$s" ]; then
-        printf '%%s\n' "$s"
-        return 0
-      fi
-    fi
-  done
-  return 1
-}
-is_shell_name() {
-  b=$(basename "$1" 2>/dev/null || echo "$1")
-  case "$b" in
-    sh|bash|dash|zsh|fish|ksh|ash|csh|tcsh) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-find_harness_child_linux() {
-  cur="$1"
-  depth="${2:-0}"
-  [ "$depth" -ge 4 ] && return 1
-  kids=$(ps -o pid= --ppid "$cur" 2>/dev/null || true)
-  for k in $kids; do
-    kexe=$(readlink "/proc/$k/exe" 2>/dev/null || true)
-    kcomm=$(cat "/proc/$k/comm" 2>/dev/null || true)
-    case "$kexe $kcomm" in
-      *claude*|*codex*|*agy*|*opencode*|*antigravity*)
-        if ! is_shell_name "$kexe" && ! is_shell_name "$kcomm"; then
-          printf '%%s\n' "$k"
-          return 0
-        fi ;;
-    esac
-    if is_shell_name "$kexe" || is_shell_name "$kcomm"; then
-      if found=$(find_harness_child_linux "$k" $((depth + 1))); then
-        printf '%%s\n' "$found"
-        return 0
-      fi
-    fi
-  done
-  return 1
-}
-find_harness_child_mac() {
-  cur="$1"
-  depth="${2:-0}"
-  [ "$depth" -ge 4 ] && return 1
-  kids=$(pgrep -P "$cur" 2>/dev/null || true)
-  for k in $kids; do
-    kcmd=$(ps -o comm= -p "$k" 2>/dev/null || true)
-    kargs=$(ps -o args= -p "$k" 2>/dev/null || true)
-    case "$kcmd $kargs" in
-      *claude*|*codex*|*agy*|*opencode*|*antigravity*)
-        if ! is_shell_name "$kcmd"; then
-          printf '%%s\n' "$k"
-          return 0
-        fi ;;
-    esac
-    if is_shell_name "$kcmd"; then
-      if found=$(find_harness_child_mac "$k" $((depth + 1))); then
-        printf '%%s\n' "$found"
-        return 0
-      fi
-    fi
-  done
-  return 1
-}
-extract_profile_from_kv() {
-  prof=""
-  gw=0
-  while IFS= read -r kv; do
-    case "$kv" in
-      CLAUDE_CONFIG_DIR=*/homes/claude/*)
-        id=${kv#*/homes/claude/}
-        id=${id%%%%/*}
-        prof=${id#claude-}
-        [ -n "$prof" ] && break ;;
-      CODEX_HOME=*/homes/codex/*)
-        id=${kv#*/homes/codex/}
-        id=${id%%%%/*}
-        prof=${id#codex-}
-        [ -n "$prof" ] && break ;;
-      OPENCODE_CONFIG_DIR=*/homes/opencode/*)
-        id=${kv#*/homes/opencode/}
-        id=${id%%%%/*}
-        prof=${id#opencode-}
-        [ -n "$prof" ] && break ;;
-      ANTHROPIC_BASE_URL=http*)
-        gw=1 ;;
-    esac
-  done
-  if [ -n "$prof" ]; then
-    printf '%%s\n' "$prof"
-  elif [ "$gw" -eq 1 ]; then
-    printf 'gateway\n'
-  fi
-}
-if [ -n %q ]; then
-  if [ "$OS" = "linux" ]; then
-    for pid in %s; do
-      rpid="$pid"
-      exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
-      if is_shell_name "$exe"; then
-        if child=$(find_harness_child_linux "$pid" 0); then
-          rpid="$child"
-          exe=$(readlink "/proc/$rpid/exe" 2>/dev/null || true)
-          printf 'REALPID|%%s|%%s\n' "$pid" "$rpid"
-          if [ -r "/proc/$rpid/cmdline" ]; then
-            ab64=$(base64 < "/proc/$rpid/cmdline" 2>/dev/null | tr -d '\n' || true)
-            [ -n "$ab64" ] && printf 'ARGVB64|%%s|%%s\n' "$pid" "$ab64"
-          fi
-        fi
-      fi
-      age=$(ps -o etimes= -p "$rpid" 2>/dev/null | tr -d ' ' || echo 0)
-      printf 'PROC|%%s|%%s|%%s\n' "$pid" "$age" "$exe"
-      if [ -r "/proc/$rpid/environ" ]; then
-        prof=$(tr '\0' '\n' < "/proc/$rpid/environ" 2>/dev/null | extract_profile_from_kv || true)
-        [ -n "$prof" ] && printf 'PROF|%%s|%%s\n' "$pid" "$prof"
-      fi
-      sess=$(find_claude_session "$rpid" || true)
-      if [ -z "$sess" ] && [ -d "/proc/$rpid/fd" ]; then
-        for fd in "/proc/$rpid/fd"/*; do
-          t=$(readlink "$fd" 2>/dev/null || true)
-          case "$t" in
-            */antigravity-cli/conversations/*.db*|*/antigravity-cli/brain/*)
-              sess=$(printf '%%s\n' "$t" | sed -nE 's|.*/(conversations|brain)/([0-9a-fA-F-]{32,36}).*|\2|p' | head -n 1 || true)
-              [ -n "$sess" ] && break ;;
-            */sessions/*rollout-*.jsonl)
-              sess=$(printf '%%s\n' "$t" | sed -nE 's|.*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$|\1|p' | head -n 1 || true)
-              [ -n "$sess" ] && break ;;
-          esac
-        done
-      fi
-      [ -n "$sess" ] && printf 'SESS|%%s|%%s\n' "$pid" "$sess"
-    done
-  else
-    # macOS: batch lsof for txt paths + open session/conversation files + ps elapsed time & env profile
-    for pid in %s; do
-      rpid="$pid"
-      pcomm=$(ps -o comm= -p "$pid" 2>/dev/null || true)
-      if is_shell_name "$pcomm"; then
-        if child=$(find_harness_child_mac "$pid" 0); then
-          rpid="$child"
-          printf 'REALPID|%%s|%%s\n' "$pid" "$rpid"
-          cargs=$(ps -o args= -p "$rpid" 2>/dev/null || true)
-          [ -n "$cargs" ] && printf 'ARGVS|%%s|%%s\n' "$pid" "$cargs"
-        fi
-      fi
-      et=$(ps -o etime= -p "$rpid" 2>/dev/null | tr -d ' ' || true)
-      exe=$(lsof -a -p "$rpid" -d txt -Fn 2>/dev/null | awk '/^n/ { p=substr($0,2); if (p ~ /(claude|codex|agy|opencode)/ && p !~ /\.(dylib|so|node|sqlite|db|lock)/) { print p; exit } }' || true)
-      printf 'PROCMAC|%%s|%%s|%%s\n' "$pid" "$et" "$exe"
-      prof=$(ps eww -o command= -p "$rpid" 2>/dev/null | tr ' ' '\n' | extract_profile_from_kv || true)
-      [ -n "$prof" ] && printf 'PROF|%%s|%%s\n' "$pid" "$prof"
-      sess=$(find_claude_session "$rpid" || true)
-      if [ -z "$sess" ]; then
-        sess=$(lsof -a -p "$rpid" -Fn 2>/dev/null | awk '/^n/ {
-          p=substr($0,2);
-          if (index(p, "antigravity-cli/conversations/") > 0 || index(p, "antigravity-cli/brain/") > 0) {
-            s=p;
-            sub(/.*antigravity-cli\/(conversations|brain)\//, "", s);
-            sub(/(\.db.*|\/.*)$/, "", s);
-            if (length(s) >= 32 && s ~ /^[0-9a-fA-F-]+$/) { print s; exit }
-          }
-          if (index(p, "rollout-") > 0 && p ~ /\.jsonl$/) {
-            s=p;
-            sub(/\.jsonl$/, "", s);
-            if (length(s) >= 36) {
-              u=substr(s, length(s)-35);
-              if (u ~ /^[0-9a-fA-F-]+$/) { print u; exit }
-            }
-          }
-        }' || true)
-      fi
-      [ -n "$sess" ] && printf 'SESS|%%s|%%s\n' "$pid" "$sess"
-    done
-  fi
-fi
-`, pidCSV, pidList, pidList)
-
-	var cmd *exec.Cmd
-	if machine == "" {
-		cmd = exec.CommandContext(ctx, "sh", "-s")
-		cmd.Stdin = strings.NewReader(script)
-	} else {
-		cmd = exec.CommandContext(ctx, hcBin, "exec", "--on", machine, "-i", "--", "sh", "-s")
-		cmd.Stdin = strings.NewReader(script)
-	}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
-		return res
-	}
-	nowEpoch := time.Now().Unix()
-	for _, ln := range strings.Split(stdout.String(), "\n") {
-		ln = strings.TrimSpace(ln)
-		if strings.HasPrefix(ln, "NOW=") {
-			if n, err := strconv.ParseInt(strings.TrimPrefix(ln, "NOW="), 10, 64); err == nil && n > 0 {
-				nowEpoch = n
-			}
-			continue
-		}
-		if strings.HasPrefix(ln, "BIN|") {
-			parts := strings.SplitN(ln, "|", 6)
-			if len(parts) == 6 {
-				mt, _ := strconv.ParseInt(parts[4], 10, 64)
-				res.Bins[parts[1]] = binMeta{
-					Path:    parts[2],
-					Real:    parts[3],
-					Mtime:   mt,
-					Version: ExtractSemver(parts[5]),
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(ln, "REALPID|") {
-			parts := strings.SplitN(ln, "|", 3)
-			if len(parts) == 3 {
-				pid, _ := strconv.Atoi(parts[1])
-				rpid, _ := strconv.Atoi(parts[2])
-				if pid > 0 && rpid > 0 {
-					pm := res.Procs[pid]
-					pm.RealPID = rpid
-					res.Procs[pid] = pm
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(ln, "ARGVB64|") {
-			parts := strings.SplitN(ln, "|", 3)
-			if len(parts) == 3 {
-				pid, _ := strconv.Atoi(parts[1])
-				if raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(parts[2])); err == nil && pid > 0 {
-					var argv []string
-					for _, seg := range bytes.Split(raw, []byte{0}) {
-						if len(seg) > 0 {
-							argv = append(argv, string(seg))
-						}
-					}
-					if len(argv) > 0 {
-						pm := res.Procs[pid]
-						pm.Argv = argv
-						res.Procs[pid] = pm
-					}
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(ln, "ARGVS|") {
-			parts := strings.SplitN(ln, "|", 3)
-			if len(parts) == 3 {
-				pid, _ := strconv.Atoi(parts[1])
-				if fields := strings.Fields(parts[2]); len(fields) > 0 && pid > 0 {
-					pm := res.Procs[pid]
-					pm.Argv = fields
-					res.Procs[pid] = pm
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(ln, "PROC|") {
-			parts := strings.SplitN(ln, "|", 4)
-			if len(parts) == 4 {
-				pid, _ := strconv.Atoi(parts[1])
-				age, _ := strconv.ParseInt(parts[2], 10, 64)
-				pm := res.Procs[pid]
-				pm.Exe = parts[3]
-				pm.AgeS = age
-				pm.Start = nowEpoch - age
-				res.Procs[pid] = pm
-			}
-			continue
-		}
-		if strings.HasPrefix(ln, "PROCMAC|") {
-			parts := strings.SplitN(ln, "|", 4)
-			if len(parts) == 4 {
-				pid, _ := strconv.Atoi(parts[1])
-				age := parsePSEtime(parts[2])
-				pm := res.Procs[pid]
-				pm.Exe = parts[3]
-				pm.AgeS = age
-				pm.Start = nowEpoch - age
-				res.Procs[pid] = pm
-			}
-			continue
-		}
-		if strings.HasPrefix(ln, "PROF|") {
-			parts := strings.SplitN(ln, "|", 3)
-			if len(parts) == 3 {
-				pid, _ := strconv.Atoi(parts[1])
-				prof := strings.TrimSpace(parts[2])
-				if pid > 0 && prof != "" {
-					pm := res.Procs[pid]
-					pm.Profile = prof
-					res.Procs[pid] = pm
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(ln, "SESS|") {
-			parts := strings.SplitN(ln, "|", 3)
-			if len(parts) == 3 {
-				pid, _ := strconv.Atoi(parts[1])
-				sess := strings.TrimSpace(parts[2])
-				if pid > 0 && sess != "" {
-					pm := res.Procs[pid]
-					pm.SessionID = sess
-					res.Procs[pid] = pm
-				}
-			}
-		}
-	}
-	return res
 }
 
 // parsePSEtime parses BSD/POSIX ps `etime` format: [[dd-]hh:]mm:ss into seconds.
@@ -1139,98 +769,80 @@ func BuildResumeCommandWithProfile(harness string, termArgv, fgArgv []string, te
 // CheckRunningAgents inspects all live Herdr terminals across local + connected machines,
 // detecting which running agents are executing outdated harness binaries.
 func CheckRunningAgents(ctx context.Context, latest map[string]string) []RunningAgent {
+	return CheckRunningAgentsWithOptions(ctx, latest, CheckAgentsOptions{IncludeResumeInfo: true})
+}
+
+// CheckRunningAgentsWithOptions inspects live Herdr terminals with configurable depth.
+// Uses a single `hc connect` `terminal.list` RPC call (zero per-terminal `hc get` forks)
+// and fast batched per-machine probing.
+func CheckRunningAgentsWithOptions(ctx context.Context, latest map[string]string, opts CheckAgentsOptions) []RunningAgent {
 	hcBin := findHCBinary()
 	if hcBin == "" {
 		return nil
 	}
-	out, err := exec.CommandContext(ctx, hcBin, "ls", "--json").Output()
+	terms, err := hcListTerminalsFull(ctx, hcBin)
 	if err != nil {
-		return nil
-	}
-	var list hcListOut
-	if err := json.Unmarshal(out, &list); err != nil {
-		return nil
+		terms, err = hcListTerminalsFallback(ctx, hcBin)
+		if err != nil {
+			return nil
+		}
 	}
 
 	type cand struct {
-		addr    string
+		term    *hcGetOut
 		machine string
-		agent   string
-		status  string
-		where   string
-		cwd     string
+		harness string
 	}
 	var cands []cand
-	for _, t := range list.Terminals {
-		if t.State != "live" {
+	pidsByMachine := map[string][]int{}
+	harnessesByMachine := map[string][]string{}
+	for _, g := range terms {
+		if g == nil || g.State != "live" || g.Foreground == nil {
 			continue
 		}
-		h := mapHerdrAgentToHarness(t.Agent, "", nil)
+		appName := ""
+		if g.Status != nil {
+			appName = g.Status.App
+		}
+		h := mapHerdrAgentToHarness(appName, g.Foreground.Name, g.Foreground.Argv)
 		if h == "" {
 			continue
 		}
 		machine := ""
-		if m, _, ok := strings.Cut(t.Address, "/"); ok {
+		if m, _, ok := strings.Cut(g.Address, "/"); ok {
 			machine = m
 		}
-		cands = append(cands, cand{
-			addr: t.Address, machine: machine, agent: h, status: t.Status, where: t.Where, cwd: t.CWD,
-		})
+		cands = append(cands, cand{term: g, machine: machine, harness: h})
+		if g.Foreground.PID > 0 {
+			pidsByMachine[machine] = append(pidsByMachine[machine], g.Foreground.PID)
+		}
+		harnessesByMachine[machine] = append(harnessesByMachine[machine], h)
 	}
 	if len(cands) == 0 {
 		return nil
 	}
 
-	// Fetch `hc get <addr> --json` concurrently
-	details := make([]*hcGetOut, len(cands))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
-	for i, c := range cands {
-		wg.Add(1)
-		go func(idx int, addr string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			g, _ := hcGetTerminal(ctx, hcBin, addr)
-			details[idx] = g
-		}(i, c.addr)
-	}
-	wg.Wait()
-
-	// Group PIDs per machine for one batch probe per machine
-	pidsByMachine := map[string][]int{}
-	for i, c := range cands {
-		if g := details[i]; g != nil && g.Foreground != nil && g.Foreground.PID > 0 {
-			pidsByMachine[c.machine] = append(pidsByMachine[c.machine], g.Foreground.PID)
-		}
-	}
 	probes := map[string]machineProcProbe{}
 	var probeMu sync.Mutex
 	var pwg sync.WaitGroup
 	for m, pids := range pidsByMachine {
 		pwg.Add(1)
-		go func(mach string, ps []int) {
+		go func(mach string, ps []int, hs []string) {
 			defer pwg.Done()
-			pr := probeMachineProcs(ctx, hcBin, mach, ps)
+			pr := probeMachineProcs(ctx, hcBin, mach, ps, hs, opts.IncludeResumeInfo)
 			probeMu.Lock()
 			probes[mach] = pr
 			probeMu.Unlock()
-		}(m, pids)
+		}(m, pids, harnessesByMachine[m])
 	}
 	pwg.Wait()
 
 	scheduled := LoadScheduledRestarts()
 	var agents []RunningAgent
-	for i, c := range cands {
-		g := details[i]
-		if g == nil || g.Foreground == nil {
-			continue
-		}
-		h := mapHerdrAgentToHarness(c.agent, g.Foreground.Name, g.Foreground.Argv)
-		if h == "" {
-			h = c.agent
-		}
-		state := c.status
+	for _, c := range cands {
+		g := c.term
+		h := c.harness
+		state := ""
 		if g.Status != nil && g.Status.State != "" {
 			state = g.Status.State
 		}
@@ -1249,21 +861,25 @@ func CheckRunningAgents(ctx context.Context, latest map[string]string) []Running
 			effPID = pm.RealPID
 		}
 		stale, runVer, reason := EvaluateAgentStaleness(h, g.Foreground.Name, pm, bm)
-		where := c.where
-		if where == "" && g.Labels != nil {
+		where := ""
+		if g.Labels != nil {
 			where = g.Labels["where"]
 		}
 		cwd := g.Foreground.CWD
 		if cwd == "" {
 			cwd = g.CWD
 		}
-		sessID := pm.SessionID
-		if sessID == "" {
-			sessID = ExtractArgvSessionID(h, effArgv)
+		sessID := ""
+		resumeCmd := ""
+		if opts.IncludeResumeInfo {
+			sessID = pm.SessionID
+			if sessID == "" {
+				sessID = ExtractArgvSessionID(h, effArgv)
+			}
+			resumeCmd = BuildResumeCommandWithProfile(h, g.Argv, effArgv, g.CWD, cwd, sessID, pm.Profile)
 		}
-		resumeCmd := BuildResumeCommandWithProfile(h, g.Argv, effArgv, g.CWD, cwd, sessID, pm.Profile)
 		ra := RunningAgent{
-			Address:          c.addr,
+			Address:          g.Address,
 			Machine:          c.machine,
 			Where:            where,
 			Title:            g.Title,
@@ -1279,7 +895,7 @@ func CheckRunningAgents(ctx context.Context, latest map[string]string) []Running
 			Reason:           reason,
 			SessionID:        sessID,
 			ResumeCmd:        resumeCmd,
-			Scheduled:        scheduled[c.addr],
+			Scheduled:        scheduled[g.Address],
 		}
 		agents = append(agents, ra)
 	}
@@ -1381,7 +997,7 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 	envProfile := ""
 	effFGArgv := g.Foreground.Argv
 	if g.Foreground.PID > 0 {
-		pr := probeMachineProcs(ctx, hcBin, machine, []int{g.Foreground.PID})
+		pr := probeMachineProcs(ctx, hcBin, machine, []int{g.Foreground.PID}, []string{harness}, true)
 		pm := pr.Procs[g.Foreground.PID]
 		if len(pm.Argv) > 0 {
 			effFGArgv = pm.Argv
@@ -1450,7 +1066,7 @@ func RestartAgent(ctx context.Context, addr string, opts RestartOptions) (*Sched
 	killPID := oldPID
 	effFGArgv = g.Foreground.Argv
 	if oldPID > 0 {
-		pr := probeMachineProcs(ctx, hcBin, machine, []int{oldPID})
+		pr := probeMachineProcs(ctx, hcBin, machine, []int{oldPID}, []string{harness}, true)
 		pm := pr.Procs[oldPID]
 		if pm.RealPID > 0 {
 			killPID = pm.RealPID
