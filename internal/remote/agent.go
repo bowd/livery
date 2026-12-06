@@ -31,6 +31,7 @@ type AgentRequest struct {
 	SecretBackend string             `json:"secret_backend,omitempty"`
 	// state
 	Paths        []string            `json:"paths,omitempty"`
+	ProbePaths   []string            `json:"probe_paths,omitempty"`
 	SkillDirs    map[string]string   `json:"skill_dirs,omitempty"`
 	// apply
 	Steps        []ApplyStep         `json:"steps,omitempty"`
@@ -195,13 +196,28 @@ func handleState(req AgentRequest, home string) AgentResponse {
 		sort.Strings(names)
 		seenSkills[prov] = names
 	}
+	res := map[string]any{
+		"paths":       paths,
+		"seen_skills": seenSkills,
+	}
+	if len(req.ProbePaths) > 0 {
+		probed := map[string]string{}
+		for _, p := range req.ProbePaths {
+			st, err := os.Stat(expandWithHome(p, home))
+			if err != nil {
+				probed[p] = "missing"
+			} else if st.IsDir() {
+				probed[p] = "dir"
+			} else {
+				probed[p] = "ok"
+			}
+		}
+		res["probe_paths"] = probed
+	}
 	return AgentResponse{
-		OK:   true,
-		Home: home,
-		Result: map[string]any{
-			"paths":       paths,
-			"seen_skills": seenSkills,
-		},
+		OK:     true,
+		Home:   home,
+		Result: res,
 	}
 }
 

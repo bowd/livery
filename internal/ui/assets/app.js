@@ -3242,6 +3242,7 @@
 
     const pullItems = (st.pull && st.pull.ok && st.pull.has_drift && Array.isArray(st.pull.items)) ? st.pull.items : [];
     const pushChanges = Array.isArray(st.push_changes) ? st.push_changes : [];
+    const warnings = Array.isArray(st.warnings) ? st.warnings : [];
     const hasPull = pullItems.length > 0;
     const hasPush = pushChanges.length > 0 || Boolean(st.skillshare_needs_sync);
     const hasErr = Boolean(st.push_error);
@@ -3250,6 +3251,28 @@
     let bodyHtml = "";
     if (hasErr) {
       bodyHtml += `<div class="card drift-card"><div class="card-body small"><strong>Connection error:</strong> <span class="mono">${esc(st.push_error)}</span></div></div>`;
+    }
+    if (warnings.length > 0) {
+      bodyHtml += `
+        <div class="card drift-card" style="margin-bottom:${hasPull || hasPush || (!hasErr && !hasPull && !hasPush) ? "14px" : "0"}">
+          <div class="card-head">
+            <h2 class="card-title">Preflight warnings (${warnings.length})</h2>
+            <span class="xs subtle">missing scripts or binaries on host</span>
+          </div>
+          <div class="card-body">
+            ${warnings.map((w) => `
+              <div class="list-row" style="padding:7px 0">
+                <div>
+                  <div class="row" style="gap:6px">
+                    <span class="tag tag-warn mono">${esc(w.kind || "hook")}</span>
+                    <span class="mono" style="font-weight:600">${esc(w.name || "")}</span>
+                    ${w.target ? `<span class="xs subtle">(${esc(w.target)})</span>` : ""}
+                  </div>
+                  <div class="xs muted" style="margin-top:3px">${esc(w.message || "")}</div>
+                </div>
+              </div>`).join("")}
+          </div>
+        </div>`;
     }
     if (!hasErr && !hasPull && !hasPush) {
       bodyHtml += `

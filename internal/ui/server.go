@@ -45,6 +45,7 @@ type SyncStatus struct {
 	PushChanges         []fleet.Change       `json:"push_changes"`
 	SkillshareNeedsSync bool                 `json:"skillshare_needs_sync"`
 	SkillshareLines     []string             `json:"skillshare_lines"`
+	Warnings            []fleet.PlanWarning  `json:"warnings"`
 	PushFormatted       string               `json:"push_formatted,omitempty"`
 	Pull                fleet.EnvDriftReport `json:"pull"`
 }
@@ -1232,6 +1233,7 @@ func (s *Server) apiTargetPlan(w http.ResponseWriter, tid string) {
 			"target":    t.ID,
 			"error":     tp.Error,
 			"has_work":  tp.HasWork(),
+			"warnings":  tp.Warnings,
 			"formatted": fleet.FormatPlan(tp),
 		}},
 	})
@@ -1254,6 +1256,7 @@ func (s *Server) apiFleetPlan(w http.ResponseWriter) {
 			"target":    t.ID,
 			"error":     tp.Error,
 			"has_work":  tp.HasWork(),
+			"warnings":  tp.Warnings,
 			"formatted": fleet.FormatPlan(tp),
 		})
 	}
@@ -1566,6 +1569,7 @@ func (s *Server) computeTargetSyncStatus(repo *model.Repo, t *model.Target) Sync
 		CheckedAt:       time.Now().Unix(),
 		PushChanges:     []fleet.Change{},
 		SkillshareLines: []string{},
+		Warnings:        []fleet.PlanWarning{},
 		Pull:            dr,
 	}
 	if tp != nil {
@@ -1573,6 +1577,9 @@ func (s *Server) computeTargetSyncStatus(repo *model.Repo, t *model.Target) Sync
 		st.SkillshareNeedsSync = tp.SkillshareNeedsSync
 		if tp.SkillshareLines != nil {
 			st.SkillshareLines = tp.SkillshareLines
+		}
+		if tp.Warnings != nil {
+			st.Warnings = tp.Warnings
 		}
 		st.PushFormatted = fleet.FormatPlan(tp)
 		for _, c := range tp.Changes {

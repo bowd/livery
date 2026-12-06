@@ -46,6 +46,7 @@ type TargetPlan struct {
 	SkillshareReport    map[string]any
 	SkillshareLines     []string
 	SkillshareNeedsSync bool
+	Warnings            []PlanWarning
 	SkippedPaths        map[string]bool
 }
 
@@ -119,10 +120,14 @@ func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) 
 		}
 	}
 
+	cmdRefs := collectRenderedCommandRefs(rend.Items)
+	probePaths := uniqueProbePaths(cmdRefs)
+
 	resp, err := remote.RunAgent(t, remote.AgentRequest{
-		Op:        "state",
-		Paths:     paths,
-		SkillDirs: t.ProviderSkillDirs,
+		Op:         "state",
+		Paths:      paths,
+		ProbePaths: probePaths,
+		SkillDirs:  t.ProviderSkillDirs,
 	}, 60*time.Second)
 	if err != nil {
 		tp.Error = err.Error()
@@ -138,6 +143,18 @@ func PlanTargetWithOptions(repo *model.Repo, t *model.Target, opts PlanOptions) 
 	render.FinalizeOverlayMCP(rend.Items, tp.Home)
 	render.FinalizeSkillshareConfig(repo, t, rend.Items, tp.Home)
 	render.FinalizeIdentityHooks(rend.Items, tp.Home)
+
+	if len(probePaths) > 0 {
+		var probeStatus map[string]string
+		if rawProbed, ok := resp.Result["probe_paths"]; ok && rawProbed != nil {
+			if b, merr := json.Marshal(rawProbed); merr == nil {
+				_ = json.Unmarshal(b, &probeStatus)
+			}
+		} else {
+			probeStatus = probeMissingPathsFallback(t, tp.Home, probePaths)
+		}
+		tp.Warnings = buildPreflightWarnings(cmdRefs, probeStatus, tp.Home)
+	}
 
 	livePaths := map[string]remote.LiveEntry{}
 	if rawPaths, err := json.Marshal(resp.Result["paths"]); err == nil {
@@ -582,6 +599,9 @@ func FormatPlan(tp *TargetPlan) string {
 	}
 	for _, sl := range tp.SkillshareLines {
 		lines = append(lines, "  [skillshare] "+sl)
+	}
+	for _, w := range tp.Warnings {
+		lines = append(lines, "  ! warn  "+w.Message)
 	}
 	if !tp.HasWork() && len(tp.By("!")) == 0 {
 		lines = append(lines, fmt.Sprintf("  in sync (%d managed items)", len(tp.By("="))))
