@@ -117,7 +117,10 @@ var discoverableByName = func() map[string]HarnessCatalogEntry {
 	return m
 }()
 
-var cursorVersionRe = regexp.MustCompile(`202\d\.\d{2}\.\d{2}-[0-9a-f]{6,}`)
+var (
+	cursorVersionRe   = regexp.MustCompile(`202\d\.\d{2}\.\d{2}-[0-9a-f]{6,}`)
+	jsonVersionFieldRe = regexp.MustCompile(`"version"\s*:\s*"([^"]+)"`)
+)
 
 func candidateBinariesForHarness(h string) []string {
 	if e, ok := discoverableByName[h]; ok && len(e.Binaries) > 0 {
@@ -152,28 +155,29 @@ func fetchLatestHarnessVersionsFor(ctx context.Context, keys []string) map[strin
 		k, v string
 	}
 	noRedirectClient := &http.Client{
-		Timeout: 5 * time.Second,
+		Timeout: 3 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	stdClient := &http.Client{Timeout: 5 * time.Second}
+	stdClient := &http.Client{Timeout: 3 * time.Second}
 
 	fetchGitHubLatestVal := func(repoPath string) string {
 		targetURL := "https://github.com/" + repoPath + "/releases/latest"
 		for hop := 0; hop < 4; hop++ {
 			req, err := http.NewRequestWithContext(ctx, http.MethodHead, targetURL, nil)
 			if err != nil {
-				return ""
+				break
 			}
+			req.Header.Set("User-Agent", "livery-cli/0.1")
 			resp, err := noRedirectClient.Do(req)
 			if err != nil {
-				return ""
+				break
 			}
 			resp.Body.Close()
 			loc := resp.Header.Get("Location")
 			if loc == "" {
-				return ""
+				break
 			}
 			if idx := strings.LastIndex(loc, "/tag/"); idx >= 0 {
 				return ExtractSemver(loc[idx+5:])
@@ -182,7 +186,15 @@ func fetchLatestHarnessVersionsFor(ctx context.Context, keys []string) map[strin
 				targetURL = loc
 				continue
 			}
-			return ""
+			break
+		}
+		// Fallback to system curl (follows repo-rename redirects and uses OS native TLS trust store)
+		out, err := exec.CommandContext(ctx, "curl", "-fsSIL", "--max-time", "5", "-o", "/dev/null", "-w", "%{url_effective}", "https://github.com/"+repoPath+"/releases/latest").Output()
+		if err == nil {
+			eff := strings.TrimSpace(string(out))
+			if idx := strings.LastIndex(eff, "/tag/"); idx >= 0 {
+				return ExtractSemver(eff[idx+5:])
+			}
 		}
 		return ""
 	}
@@ -214,15 +226,19 @@ func fetchLatestHarnessVersionsFor(ctx context.Context, keys []string) map[strin
 	}
 
 	fetchNPMLatestVal := func(pkg string) string {
-		raw := fetchText("https://registry.npmjs.org/"+pkg+"/latest", 32768)
+		// Some npm manifests (e.g. openclaw) exceed 100KB, so allow 512KB and fall back to regex on truncation.
+		raw := fetchText("https://registry.npmjs.org/"+pkg+"/latest", 512*1024)
 		if raw == "" {
 			return ""
 		}
 		var doc struct {
 			Version string `json:"version"`
 		}
-		if json.Unmarshal([]byte(raw), &doc) == nil {
+		if json.Unmarshal([]byte(raw), &doc) == nil && doc.Version != "" {
 			return ExtractSemver(doc.Version)
+		}
+		if m := jsonVersionFieldRe.FindStringSubmatch(raw); len(m) >= 2 {
+			return ExtractSemver(m[1])
 		}
 		return ""
 	}
@@ -516,7 +532,7 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 		}
 	}
 	if len(extraKeys) > 0 {
-		exCtx, exCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		exCtx, exCancel := context.WithTimeout(context.Background(), 8*time.Second)
 		exLatest := fetchLatestHarnessVersionsFor(exCtx, extraKeys)
 		exCancel()
 		for _, k := range extraKeys {
