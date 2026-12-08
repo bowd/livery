@@ -72,12 +72,85 @@ func parseSemverCore(s string) ([3]int, bool) {
 	return out, true
 }
 
-// FetchLatestHarnessVersions queries upstream release endpoints concurrently for latest versions.
-func FetchLatestHarnessVersions(ctx context.Context) map[string]string {
+// HarnessCatalogEntry describes a coding-agent harness CLI for fleet discovery and version checks.
+type HarnessCatalogEntry struct {
+	Name       string   // canonical ID (e.g. "claude", "codex", "agy", "opencode", "omp", "cursor")
+	Binaries   []string // candidate executable names (checked in order)
+	NPM        string   // optional npm package name for latest version check
+	GitHubRepo string   // optional owner/repo for GitHub releases/latest check
+}
+
+// DiscoverableHarnesses lists all known coding-agent harness CLIs probed across hosts.
+// Unconfigured harnesses are only reported when actually found installed on a host.
+var DiscoverableHarnesses = []HarnessCatalogEntry{
+	{Name: "agy", Binaries: []string{"agy"}},
+	{Name: "claude", Binaries: []string{"claude"}},
+	{Name: "codex", Binaries: []string{"codex"}, GitHubRepo: "openai/codex"},
+	{Name: "opencode", Binaries: []string{"opencode"}, GitHubRepo: "anomalyco/opencode"},
+	{Name: "openclaw", Binaries: []string{"openclaw"}, NPM: "openclaw"},
+	{Name: "omp", Binaries: []string{"omp"}, GitHubRepo: "can1357/oh-my-pi", NPM: "@oh-my-pi/pi-coding-agent"},
+	{Name: "pi", Binaries: []string{"pi"}, NPM: "@mariozechner/pi-coding-agent"},
+	{Name: "cursor", Binaries: []string{"cursor-agent"}},
+	{Name: "gemini", Binaries: []string{"gemini"}, NPM: "@google/gemini-cli"},
+	{Name: "amp", Binaries: []string{"amp"}, NPM: "@sourcegraph/amp"},
+	{Name: "copilot", Binaries: []string{"copilot"}, NPM: "@github/copilot"},
+	{Name: "goose", Binaries: []string{"goose"}, GitHubRepo: "aaif-goose/goose"},
+	{Name: "crush", Binaries: []string{"crush"}, GitHubRepo: "charmbracelet/crush"},
+	{Name: "qwen", Binaries: []string{"qwen"}, NPM: "@qwen-code/qwen-code"},
+	{Name: "cline", Binaries: []string{"cline"}, NPM: "cline"},
+	{Name: "aider", Binaries: []string{"aider"}, GitHubRepo: "Aider-AI/aider"},
+	{Name: "grok", Binaries: []string{"grok"}},
+	{Name: "droid", Binaries: []string{"droid"}},
+	{Name: "kiro", Binaries: []string{"kiro-cli", "kiro"}},
+	{Name: "kimi", Binaries: []string{"kimi"}},
+	{Name: "hermes", Binaries: []string{"hermes"}},
+	{Name: "openharness", Binaries: []string{"openharness"}},
+	{Name: "qoder", Binaries: []string{"qoder"}},
+	{Name: "mastracode", Binaries: []string{"mastracode"}},
+}
+
+var discoverableByName = func() map[string]HarnessCatalogEntry {
+	m := make(map[string]HarnessCatalogEntry, len(DiscoverableHarnesses))
+	for _, e := range DiscoverableHarnesses {
+		m[e.Name] = e
+	}
+	return m
+}()
+
+var cursorVersionRe = regexp.MustCompile(`202\d\.\d{2}\.\d{2}-[0-9a-f]{6,}`)
+
+func candidateBinariesForHarness(h string) []string {
+	if e, ok := discoverableByName[h]; ok && len(e.Binaries) > 0 {
+		return e.Binaries
+	}
+	return []string{launcher.DefaultBinaryForHarness(h)}
+}
+
+// FetchLatestHarnessVersions queries upstream release endpoints concurrently for core harnesses
+// (claude, agy, codex, opencode, skillshare) plus any requested extra discovered harnesses.
+func FetchLatestHarnessVersions(ctx context.Context, extra ...string) map[string]string {
+	keys := []string{"claude", "agy", "codex", "opencode", "skillshare"}
+	seen := map[string]bool{}
+	for _, k := range keys {
+		seen[k] = true
+	}
+	for _, k := range extra {
+		k = launcher.NormalizeHarnessName(k)
+		if k != "" && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	return fetchLatestHarnessVersionsFor(ctx, keys)
+}
+
+func fetchLatestHarnessVersionsFor(ctx context.Context, keys []string) map[string]string {
+	if len(keys) == 0 {
+		return map[string]string{}
+	}
 	type res struct {
 		k, v string
 	}
-	ch := make(chan res, 5)
 	noRedirectClient := &http.Client{
 		Timeout: 5 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -86,33 +159,43 @@ func FetchLatestHarnessVersions(ctx context.Context) map[string]string {
 	}
 	stdClient := &http.Client{Timeout: 5 * time.Second}
 
-	fetchGitHubLatest := func(key, repoPath string) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://github.com/"+repoPath+"/releases/latest", nil)
-		if err != nil {
-			ch <- res{key, ""}
-			return
+	fetchGitHubLatestVal := func(repoPath string) string {
+		targetURL := "https://github.com/" + repoPath + "/releases/latest"
+		for hop := 0; hop < 4; hop++ {
+			req, err := http.NewRequestWithContext(ctx, http.MethodHead, targetURL, nil)
+			if err != nil {
+				return ""
+			}
+			resp, err := noRedirectClient.Do(req)
+			if err != nil {
+				return ""
+			}
+			resp.Body.Close()
+			loc := resp.Header.Get("Location")
+			if loc == "" {
+				return ""
+			}
+			if idx := strings.LastIndex(loc, "/tag/"); idx >= 0 {
+				return ExtractSemver(loc[idx+5:])
+			}
+			if strings.HasPrefix(loc, "https://github.com/") {
+				targetURL = loc
+				continue
+			}
+			return ""
 		}
-		resp, err := noRedirectClient.Do(req)
-		if err != nil {
-			ch <- res{key, ""}
-			return
-		}
-		resp.Body.Close()
-		loc := resp.Header.Get("Location")
-		if idx := strings.LastIndex(loc, "/tag/"); idx >= 0 {
-			tag := loc[idx+5:]
-			ch <- res{key, ExtractSemver(tag)}
-			return
-		}
-		ch <- res{key, ""}
+		return ""
 	}
 
-	fetchText := func(url string) string {
+	fetchText := func(url string, limit int64) string {
+		if limit <= 0 {
+			limit = 4096
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err == nil {
 			req.Header.Set("User-Agent", "livery-cli/0.1")
 			if resp, err := stdClient.Do(req); err == nil {
-				b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+				b, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 				resp.Body.Close()
 				if resp.StatusCode >= 200 && resp.StatusCode < 300 && len(b) > 0 {
 					return string(b)
@@ -124,43 +207,77 @@ func FetchLatestHarnessVersions(ctx context.Context) map[string]string {
 		if err != nil {
 			return ""
 		}
+		if int64(len(out)) > limit {
+			out = out[:limit]
+		}
 		return string(out)
 	}
 
-	// 1. claude
-	go func() {
-		ch <- res{"claude", ExtractSemver(fetchText("https://downloads.claude.ai/claude-code-releases/latest"))}
-	}()
-
-	// 2. agy
-	go func() {
-		raw := fetchText("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json")
-		var doc struct {
-			Version string `json:"version"`
+	fetchNPMLatestVal := func(pkg string) string {
+		raw := fetchText("https://registry.npmjs.org/"+pkg+"/latest", 32768)
+		if raw == "" {
+			return ""
 		}
-		_ = json.Unmarshal([]byte(raw), &doc)
-		ch <- res{"agy", ExtractSemver(doc.Version)}
-	}()
-
-	// 3. codex, 4. opencode (v2 API with GitHub fallback), 5. skillshare
-	go fetchGitHubLatest("codex", "openai/codex")
-	go func() {
-		raw := fetchText("https://opencode.ai/update/api/latest/cli/npm")
 		var doc struct {
 			Version string `json:"version"`
 		}
 		if json.Unmarshal([]byte(raw), &doc) == nil {
-			if v := ExtractSemver(doc.Version); v != "" {
-				ch <- res{"opencode", v}
-				return
-			}
+			return ExtractSemver(doc.Version)
 		}
-		fetchGitHubLatest("opencode", "anomalyco/opencode")
-	}()
-	go fetchGitHubLatest("skillshare", "runkids/skillshare")
+		return ""
+	}
+
+	ch := make(chan res, len(keys))
+	for _, key := range keys {
+		k := key
+		go func() {
+			switch k {
+			case "claude":
+				ch <- res{k, ExtractSemver(fetchText("https://downloads.claude.ai/claude-code-releases/latest", 4096))}
+			case "agy":
+				raw := fetchText("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json", 8192)
+				var doc struct {
+					Version string `json:"version"`
+				}
+				_ = json.Unmarshal([]byte(raw), &doc)
+				ch <- res{k, ExtractSemver(doc.Version)}
+			case "opencode":
+				raw := fetchText("https://opencode.ai/update/api/latest/cli/npm", 8192)
+				var doc struct {
+					Version string `json:"version"`
+				}
+				if json.Unmarshal([]byte(raw), &doc) == nil {
+					if v := ExtractSemver(doc.Version); v != "" {
+						ch <- res{k, v}
+						return
+					}
+				}
+				ch <- res{k, fetchGitHubLatestVal("anomalyco/opencode")}
+			case "skillshare":
+				ch <- res{k, fetchGitHubLatestVal("runkids/skillshare")}
+			case "cursor":
+				raw := fetchText("https://cursor.com/install", 32768)
+				ch <- res{k, cursorVersionRe.FindString(raw)}
+			default:
+				entry, ok := discoverableByName[k]
+				if !ok {
+					ch <- res{k, ""}
+					return
+				}
+				v := ""
+				if entry.GitHubRepo != "" {
+					v = fetchGitHubLatestVal(entry.GitHubRepo)
+				}
+				if v == "" && entry.NPM != "" {
+					v = fetchNPMLatestVal(entry.NPM)
+				}
+				ch <- res{k, v}
+			}
+		}()
+	}
 
 	out := map[string]string{}
-	for i := 0; i < 5; i++ {
+	for i := 0; i < len(keys); i++ {
 		r := <-ch
 		if r.v != "" {
 			out[r.k] = r.v
@@ -175,17 +292,19 @@ type HarnessVersionStatus struct {
 	Installed string `json:"installed,omitempty"`
 	Latest    string `json:"latest,omitempty"`
 	Status    string `json:"status"` // "up_to_date" | "outdated" | "missing" | "installed"
+	CanUpdate bool   `json:"can_update"`
 }
 
 type TargetHarnessReport struct {
-	Target        string                 `json:"target"`
-	SSH           string                 `json:"ssh"`
-	IsLocal       bool                   `json:"is_local"`
-	Reachable     bool                   `json:"reachable"`
-	Error         string                 `json:"error,omitempty"`
-	Harnesses     []HarnessVersionStatus `json:"harnesses"`
-	OutdatedCount int                    `json:"outdated_count"`
-	MissingCount  int                    `json:"missing_count"`
+	Target         string                 `json:"target"`
+	SSH            string                 `json:"ssh"`
+	IsLocal        bool                   `json:"is_local"`
+	Reachable      bool                   `json:"reachable"`
+	Error          string                 `json:"error,omitempty"`
+	Harnesses      []HarnessVersionStatus `json:"harnesses"`
+	OutdatedCount  int                    `json:"outdated_count"`
+	MissingCount   int                    `json:"missing_count"`
+	UpdatableCount int                    `json:"updatable_count"`
 }
 
 type FleetHarnessReport struct {
@@ -205,14 +324,42 @@ type FleetHarnessReport struct {
 func probeHarnessesOnTarget(t *model.Target, harnesses []string) (bool, map[string][2]string, string) {
 	var checks []string
 	for _, h := range harnesses {
-		bin := launcher.DefaultBinaryForHarness(h)
+		bins := candidateBinariesForHarness(h)
+		var qbins []string
+		for _, b := range bins {
+			qbins = append(qbins, fmt.Sprintf("%q", b))
+		}
 		checks = append(checks, fmt.Sprintf(
-			`if B=$(find_real %q); then V=$("$B" --version 2>&1 | head -n 1 || true); printf 'BIN_%s=%%s\nVER_%s=%%s\n' "$B" "$V"; fi`,
-			bin, h, h,
+			`if B=$(find_any %s); then V=$(probe_ver "$B"); printf 'BIN_%s=%%s\nVER_%s=%%s\n' "$B" "$V"; fi`,
+			strings.Join(qbins, " "), h, h,
 		))
 	}
 	script := `set -eu
-export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.claude/local:$HOME/.codex/packages/standalone/current/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.claude/local:$HOME/.codex/packages/standalone/current/bin:$HOME/.amp/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.local/share/pnpm:$HOME/Library/pnpm:$HOME/.local/share/mise/shims:$HOME/.nix-profile/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+HAS_TIMEOUT=0
+if command -v timeout >/dev/null 2>&1; then HAS_TIMEOUT=1; fi
+run_v() {
+  if [ "$HAS_TIMEOUT" = "1" ]; then
+    timeout 3 "$1" --version 2>/dev/null || timeout 3 "$1" --version 2>&1 || true
+  else
+    "$1" --version 2>/dev/null || "$1" --version 2>&1 || true
+  fi
+}
+probe_ver() {
+  b="$1"
+  out=$(run_v "$b" | grep -v 'setlocale' | head -n 5 || true)
+  line=$(printf '%s\n' "$out" | grep -E '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+  if [ -z "$line" ]; then
+    rp=$(readlink -f "$b" 2>/dev/null || readlink "$b" 2>/dev/null || true)
+    case "$rp" in
+      *[0-9].[0-9]*) line="$rp" ;;
+    esac
+  fi
+  if [ -z "$line" ]; then
+    line=$(printf '%s\n' "$out" | head -n 1 || true)
+  fi
+  printf '%s' "$line" | tr '\r\n' '  '
+}
 find_real() {
   n="$1"
   IFS=:
@@ -230,9 +377,18 @@ find_real() {
   unset IFS
   return 1
 }
+find_any() {
+  for cand in "$@"; do
+    if found=$(find_real "$cand"); then
+      printf '%s\n' "$found"
+      return 0
+    fi
+  done
+  return 1
+}
 ` + strings.Join(checks, "\n") + "\n"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
 	if t.IsLocal() {
@@ -301,7 +457,6 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 		errStr    string
 	}
 	raws := make([]rawProbe, len(targets))
-	autoDetectHarnesses := []string{"agy", "claude", "codex", "opencode"}
 
 	for i, t := range targets {
 		probeWG.Add(1)
@@ -323,12 +478,12 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 						list = append(list, h)
 					}
 				}
-				// Also detect other known harnesses if already installed on the host
+				// Discover all other known coding-agent harnesses installed on the host
 				// (without reporting unconfigured ones as missing).
-				for _, h := range autoDetectHarnesses {
-					if !seen[h] {
-						seen[h] = true
-						list = append(list, h)
+				for _, entry := range DiscoverableHarnesses {
+					if !seen[entry.Name] {
+						seen[entry.Name] = true
+						list = append(list, entry.Name)
 					}
 				}
 				sort.Strings(list)
@@ -340,6 +495,36 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 
 	latestWG.Wait()
 	probeWG.Wait()
+
+	// Fetch upstream latest versions for any extra discovered harnesses actually present on the fleet
+	if latest == nil {
+		latest = map[string]string{}
+	}
+	extraSeen := map[string]bool{}
+	var extraKeys []string
+	for _, rp := range raws {
+		if !rp.reachable {
+			continue
+		}
+		for h := range rp.found {
+			if _, has := latest[h]; !has && !extraSeen[h] {
+				if e, ok := discoverableByName[h]; ok && (e.GitHubRepo != "" || e.NPM != "" || h == "cursor") {
+					extraSeen[h] = true
+					extraKeys = append(extraKeys, h)
+				}
+			}
+		}
+	}
+	if len(extraKeys) > 0 {
+		exCtx, exCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		exLatest := fetchLatestHarnessVersionsFor(exCtx, extraKeys)
+		exCancel()
+		for _, k := range extraKeys {
+			if v := exLatest[k]; v != "" {
+				latest[k] = v
+			}
+		}
+	}
 
 	rep := FleetHarnessReport{
 		CheckedAt: time.Now().UTC().Format(time.RFC3339),
@@ -365,16 +550,21 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 		rep.ReachableTargets++
 		for _, h := range rp.list {
 			lat := latest[h]
+			canUpd := launcher.CanInstallHarness(h)
 			info, ok := rp.found[h]
 			if !ok {
 				if !rp.required[h] {
 					continue
 				}
 				tr.MissingCount++
+				if canUpd {
+					tr.UpdatableCount++
+				}
 				tr.Harnesses = append(tr.Harnesses, HarnessVersionStatus{
-					Harness: h,
-					Latest:  lat,
-					Status:  "missing",
+					Harness:   h,
+					Latest:    lat,
+					Status:    "missing",
+					CanUpdate: canUpd,
 				})
 				continue
 			}
@@ -383,6 +573,9 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 				if CompareSemver(info[1], lat) < 0 {
 					st = "outdated"
 					tr.OutdatedCount++
+					if canUpd {
+						tr.UpdatableCount++
+					}
 				} else {
 					st = "up_to_date"
 				}
@@ -393,13 +586,14 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 				Installed: info[1],
 				Latest:    lat,
 				Status:    st,
+				CanUpdate: canUpd,
 			})
 		}
 		rep.TotalOutdated += tr.OutdatedCount
 		rep.TotalMissing += tr.MissingCount
+		rep.ActionNeeded += tr.UpdatableCount
 		rep.Targets = append(rep.Targets, tr)
 	}
-	rep.ActionNeeded = rep.TotalOutdated + rep.TotalMissing
 	agentsCtx, agentsCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer agentsCancel()
 	rep.RunningAgents = CheckRunningAgents(agentsCtx, latest)
@@ -457,6 +651,9 @@ func UpdateFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHar
 			continue
 		}
 		for _, hs := range tr.Harnesses {
+			if !hs.CanUpdate {
+				continue
+			}
 			if force || hs.Status == "outdated" || hs.Status == "missing" {
 				jobs = append(jobs, job{
 					target:  t,

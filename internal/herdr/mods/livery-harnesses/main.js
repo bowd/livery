@@ -31,7 +31,34 @@ const HARNESS_META = {
   agy: { label: "Antigravity", icon: "icons/antigravity.svg", tint: false },
   opencode: { label: "OpenCode", icon: "icons/opencode.svg", tint: true },
   openclaw: { label: "OpenClaw", icon: "icons/agent.svg", tint: true },
+  omp: { label: "OMP", icon: "icons/omp.svg", tint: true },
+  pi: { label: "Pi", icon: "icons/pi.svg", tint: true },
+  cursor: { label: "Cursor", icon: "icons/cursor.svg", tint: true },
+  gemini: { label: "Gemini", icon: "icons/gemini.svg", tint: true },
+  amp: { label: "Amp", icon: "icons/amp.svg", tint: false },
+  copilot: { label: "Copilot", icon: "icons/copilot.svg", tint: true },
+  goose: { label: "Goose", icon: "icons/goose.svg", tint: true },
+  crush: { label: "Crush", icon: "icons/crush.svg", tint: true },
+  qwen: { label: "Qwen", icon: "icons/agent.svg", tint: true },
+  cline: { label: "Cline", icon: "icons/agent.svg", tint: true },
+  aider: { label: "Aider", icon: "icons/agent.svg", tint: true },
+  grok: { label: "Grok", icon: "icons/grok.svg", tint: true },
+  droid: { label: "Droid", icon: "icons/agent.svg", tint: true },
+  kiro: { label: "Kiro", icon: "icons/kiro.svg", tint: true },
+  kimi: { label: "Kimi", icon: "icons/kimi.svg", tint: true },
+  hermes: { label: "Hermes", icon: "icons/hermes.svg", tint: false },
+  openharness: { label: "OpenHarness", icon: "icons/agent.svg", tint: true },
+  qoder: { label: "Qoder", icon: "icons/qoder.svg", tint: false },
+  mastracode: { label: "MastraCode", icon: "icons/mastracode.svg", tint: true },
 };
+
+const HARNESS_ORDER = ["agy", "claude", "codex", "opencode", "openclaw"];
+function compareHarnessNames(a, b) {
+  const ia = HARNESS_ORDER.indexOf(a);
+  const ib = HARNESS_ORDER.indexOf(b);
+  if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  return a.localeCompare(b);
+}
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -414,7 +441,13 @@ export default class LiveryHarnesses extends View {
     const warnColor = t.ansi3 ?? "#e3814f";
     const errColor = t.ansi1 ?? t.blocked ?? "#d9649a";
     const stop = (_e, cx) => cx.stop_propagation();
-    const hostUpdates = Number(tr.outdated_count || 0) + Number(tr.missing_count || 0);
+    const hostTotalOutdated = Number(tr.outdated_count || 0) + Number(tr.missing_count || 0);
+    const hostUpdates =
+      typeof tr.updatable_count === "number" ? tr.updatable_count : hostTotalOutdated;
+    const hostExtOutdated = Math.max(0, hostTotalOutdated - hostUpdates);
+    const sortedHarnesses = [...(tr.harnesses ?? [])].sort((a, b) =>
+      compareHarnessNames(a.harness, b.harness)
+    );
 
     return v_flex()
       .id(`target-${tr.target}`)
@@ -458,13 +491,21 @@ export default class LiveryHarnesses extends View {
                       .on_click(() => updateFleetHarnesses(tr.target, null))
                   )
                   .child(`Update (${hostUpdates})`)
-              : h_flex()
-                  .gap(5)
-                  .items_center()
-                  .text_size(11.3)
-                  .text_color(okColor)
-                  .child(div().size(6).rounded_full().bg(okColor))
-                  .child("Up to date")
+              : hostExtOutdated > 0
+                ? h_flex()
+                    .gap(5)
+                    .items_center()
+                    .text_size(11.3)
+                    .text_color(warnColor)
+                    .child(div().size(6).rounded_full().bg(warnColor))
+                    .child(`${hostExtOutdated} external`)
+                : h_flex()
+                    .gap(5)
+                    .items_center()
+                    .text_size(11.3)
+                    .text_color(okColor)
+                    .child(div().size(6).rounded_full().bg(okColor))
+                    .child("Up to date")
           )
       )
       .child(
@@ -472,17 +513,32 @@ export default class LiveryHarnesses extends View {
           .gap(6)
           .flex_wrap()
           .children(
-            (tr.harnesses ?? []).map((hs) => {
+            sortedHarnesses.map((hs) => {
               const meta = HARNESS_META[hs.harness] ?? { label: hs.harness };
+              const canUpd = hs.can_update !== false;
               const needsAct = hs.status === "outdated" || hs.status === "missing";
+              const isDetectedOnly = hs.status === "installed";
               const verText =
                 hs.status === "missing"
                   ? `missing → ${hs.latest || "install"}`
                   : hs.status === "outdated"
                     ? `${hs.installed} → ${hs.latest}`
-                    : `${hs.installed || "ok"} ✓`;
+                    : isDetectedOnly
+                      ? `${hs.installed || "installed"}`
+                      : `${hs.installed || "ok"} ✓`;
               const badgeColor =
-                hs.status === "missing" ? errColor : hs.status === "outdated" ? warnColor : okColor;
+                hs.status === "missing"
+                  ? errColor
+                  : hs.status === "outdated"
+                    ? warnColor
+                    : isDetectedOnly
+                      ? t.muted
+                      : okColor;
+              const chipTip = needsAct
+                ? canUpd
+                  ? `Click to ${hs.status === "missing" ? "install" : "update"} ${meta.label} on ${tr.target}`
+                  : `${meta.label} ${hs.latest} available — managed outside Livery (${hs.binary || "update externally"})`
+                : hs.binary || meta.label;
 
               return h_flex()
                 .id(`chip-${tr.target}-${hs.harness}`)
@@ -493,13 +549,13 @@ export default class LiveryHarnesses extends View {
                 .rounded(6)
                 .bg(t.background)
                 .border(1)
-                .border_color(needsAct ? badgeColor : t.border)
+                .border_color(needsAct ? (canUpd ? badgeColor : t.border) : t.border)
                 .text_size(11.6)
-                .when(needsAct && !busy, (el) =>
+                .tooltip(chipTip)
+                .when(needsAct && canUpd && !busy, (el) =>
                   el
                     .cursor_pointer()
                     .hover((s) => s.bg(t.hover))
-                    .tooltip(`Click to ${hs.status === "missing" ? "install" : "update"} ${meta.label} on ${tr.target}`)
                     .on_mouse_down("left", stop)
                     .on_click(() => updateFleetHarnesses(tr.target, hs.harness))
                 )
@@ -695,14 +751,9 @@ export default class LiveryHarnesses extends View {
 
     const reachableList = (rep?.targets ?? []).filter((x) => x.reachable);
     const unreachableList = (rep?.targets ?? []).filter((x) => !x.reachable);
-    const latestOrder = ["agy", "claude", "codex", "opencode", "openclaw"];
     const latestEntries = Object.entries(rep?.latest ?? {})
       .filter(([k]) => k !== "skillshare")
-      .sort(([a], [b]) => {
-        const ia = latestOrder.indexOf(a);
-        const ib = latestOrder.indexOf(b);
-        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-      });
+      .sort(([a], [b]) => compareHarnessNames(a, b));
 
     const tabBtn = (id, label, badgeCount, badgeColor) => {
       const on = this.tab === id;

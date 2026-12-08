@@ -55,6 +55,11 @@ func TestExtractAndCompareSemver(t *testing.T) {
 		{"rust-v0.172.0", "0.172.0"},
 		{"1.5.20", "1.5.20"},
 		{"skillshare v0.33.0", "0.33.0"},
+		{"omp/15.1.5", "15.1.5"},
+		{"OpenClaw 2026.11.10 (6ea542f)", "2026.11.10"},
+		{"2026.12.04-3564be9", "2026.12.04-3564be9"},
+		{"grok 1.0.5 (5115b46bc9) [stable]", "1.0.5"},
+		{"crush version v0.3.0", "0.3.0"},
 	}
 	for _, tc := range cases {
 		if got := ExtractSemver(tc.raw); got != tc.want {
@@ -71,7 +76,38 @@ func TestExtractAndCompareSemver(t *testing.T) {
 	if CompareSemver("2.10.0", "2.9.9") <= 0 {
 		t.Fatal("expected 2.10.0 > 2.9.9")
 	}
+	if CompareSemver("2026.09.10-fd3934a", "2026.12.04-3564be9") >= 0 {
+		t.Fatal("expected 2026.09.10-fd3934a < 2026.12.04-3564be9")
+	}
+	if CompareSemver("2026.4.29", "2026.12.4") >= 0 {
+		t.Fatal("expected 2026.4.29 < 2026.12.4")
+	}
 	if CompareSemver("1.5.20", "1.5.20") != 0 {
 		t.Fatal("expected 1.5.20 == 1.5.20")
+	}
+}
+
+func TestDiscoverableHarnessesRegistry(t *testing.T) {
+	seen := map[string]bool{}
+	for _, e := range DiscoverableHarnesses {
+		if e.Name == "" || len(e.Binaries) == 0 {
+			t.Fatalf("invalid catalog entry: %+v", e)
+		}
+		if seen[e.Name] {
+			t.Fatalf("duplicate harness entry %q", e.Name)
+		}
+		seen[e.Name] = true
+		if e.Name == "cursor" {
+			for _, b := range e.Binaries {
+				if b == "cursor" {
+					t.Fatalf("cursor entry must probe cursor-agent, not the Electron IDE binary")
+				}
+			}
+		}
+	}
+	for _, want := range []string{"agy", "claude", "codex", "opencode", "openclaw", "omp", "pi", "cursor", "gemini", "amp", "goose", "crush", "grok"} {
+		if !seen[want] {
+			t.Fatalf("missing expected harness %q in DiscoverableHarnesses", want)
+		}
 	}
 }

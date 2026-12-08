@@ -1458,13 +1458,30 @@ func cmdUpdate(args []string) int {
 
 func printHarnessesReport(rep fleet.FleetHarnessReport) {
 	if len(rep.Latest) > 0 {
+		core := []string{"agy", "claude", "codex", "opencode", "openclaw"}
+		seen := map[string]bool{"skillshare": true}
 		var parts []string
-		for _, k := range []string{"claude", "codex", "agy", "opencode"} {
+		for _, k := range core {
+			seen[k] = true
 			if v := rep.Latest[k]; v != "" {
 				parts = append(parts, fmt.Sprintf("%s=%s", k, v))
 			}
 		}
-		fmt.Printf("Upstream latest: %s\n\n", strings.Join(parts, "  "))
+		var extra []string
+		for k := range rep.Latest {
+			if !seen[k] {
+				extra = append(extra, k)
+			}
+		}
+		sort.Strings(extra)
+		for _, k := range extra {
+			if v := rep.Latest[k]; v != "" {
+				parts = append(parts, fmt.Sprintf("%s=%s", k, v))
+			}
+		}
+		if len(parts) > 0 {
+			fmt.Printf("Upstream latest: %s\n\n", strings.Join(parts, "  "))
+		}
 	}
 	for _, tr := range rep.Targets {
 		if !tr.Reachable {
@@ -1474,14 +1491,18 @@ func printHarnessesReport(rep fleet.FleetHarnessReport) {
 		fmt.Printf("== %s (%s)\n", tr.Target, tr.SSH)
 		for _, hs := range tr.Harnesses {
 			switch hs.Status {
-			case "up_to_date":
-				fmt.Printf("  ✓ %-10s %-12s (latest %s)\n", hs.Harness, hs.Installed, hs.Latest)
 			case "outdated":
-				fmt.Printf("  ↑ %-10s %-12s -> %s available\n", hs.Harness, hs.Installed, hs.Latest)
+				extNote := ""
+				if !hs.CanUpdate {
+					extNote = " [external]"
+				}
+				fmt.Printf("  ↑ %-12s %-18s -> %s available%s\n", hs.Harness, hs.Installed, hs.Latest, extNote)
+			case "up_to_date":
+				fmt.Printf("  ✓ %-12s %-18s (latest %s)\n", hs.Harness, hs.Installed, hs.Latest)
 			case "missing":
-				fmt.Printf("  ✗ %-10s missing      (latest %s)\n", hs.Harness, hs.Latest)
+				fmt.Printf("  ✗ %-12s %-18s (latest %s)\n", hs.Harness, "missing", hs.Latest)
 			default:
-				fmt.Printf("  • %-10s %s\n", hs.Harness, hs.Installed)
+				fmt.Printf("  • %-12s %s\n", hs.Harness, hs.Installed)
 			}
 		}
 	}
