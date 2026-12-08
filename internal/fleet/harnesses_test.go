@@ -105,9 +105,12 @@ func TestDiscoverableHarnessesRegistry(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"agy", "claude", "codex", "opencode", "openclaw", "omp", "pi", "cursor", "gemini", "amp", "goose", "crush", "grok"} {
+	for _, want := range []string{"agy", "claude", "codex", "opencode", "omp", "pi", "cursor", "gemini", "amp", "openclaw"} {
 		if !seen[want] {
 			t.Fatalf("missing expected harness %q in DiscoverableHarnesses", want)
 		}
+	}
+	if discoverableByName["openclaw"].AutoDiscover {
+		t.Fatal("openclaw should not be auto-discovered unless explicitly configured")
 	}
 }

@@ -74,39 +74,28 @@ func parseSemverCore(s string) ([3]int, bool) {
 
 // HarnessCatalogEntry describes a coding-agent harness CLI for fleet discovery and version checks.
 type HarnessCatalogEntry struct {
-	Name       string   // canonical ID (e.g. "claude", "codex", "agy", "opencode", "omp", "cursor")
-	Binaries   []string // candidate executable names (checked in order)
-	NPM        string   // optional npm package name for latest version check
-	GitHubRepo string   // optional owner/repo for GitHub releases/latest check
+	Name         string   // canonical ID (e.g. "claude", "codex", "agy", "opencode", "omp", "cursor")
+	Binaries     []string // candidate executable names (checked in order)
+	AutoDiscover bool     // include automatically when found installed (even if not in TargetHarnesses)
+	NPM          string   // optional npm package name for latest version check
+	GitHubRepo   string   // optional owner/repo for GitHub releases/latest check
 }
 
-// DiscoverableHarnesses lists all known coding-agent harness CLIs probed across hosts.
-// Unconfigured harnesses are only reported when actually found installed on a host.
+// DiscoverableHarnesses lists known coding-agent harness CLIs.
+// Entries with AutoDiscover=true are shown whenever installed on a host (without marking
+// unconfigured ones as missing). Entries with AutoDiscover=false (like openclaw) are only
+// checked when explicitly configured on a target or requested by name.
 var DiscoverableHarnesses = []HarnessCatalogEntry{
-	{Name: "agy", Binaries: []string{"agy"}},
-	{Name: "claude", Binaries: []string{"claude"}},
-	{Name: "codex", Binaries: []string{"codex"}, GitHubRepo: "openai/codex"},
-	{Name: "opencode", Binaries: []string{"opencode"}, GitHubRepo: "anomalyco/opencode"},
-	{Name: "openclaw", Binaries: []string{"openclaw"}, NPM: "openclaw"},
-	{Name: "omp", Binaries: []string{"omp"}, GitHubRepo: "can1357/oh-my-pi", NPM: "@oh-my-pi/pi-coding-agent"},
-	{Name: "pi", Binaries: []string{"pi"}, NPM: "@mariozechner/pi-coding-agent"},
-	{Name: "cursor", Binaries: []string{"cursor-agent"}},
-	{Name: "gemini", Binaries: []string{"gemini"}, NPM: "@google/gemini-cli"},
-	{Name: "amp", Binaries: []string{"amp"}, NPM: "@sourcegraph/amp"},
-	{Name: "copilot", Binaries: []string{"copilot"}, NPM: "@github/copilot"},
-	{Name: "goose", Binaries: []string{"goose"}, GitHubRepo: "aaif-goose/goose"},
-	{Name: "crush", Binaries: []string{"crush"}, GitHubRepo: "charmbracelet/crush"},
-	{Name: "qwen", Binaries: []string{"qwen"}, NPM: "@qwen-code/qwen-code"},
-	{Name: "cline", Binaries: []string{"cline"}, NPM: "cline"},
-	{Name: "aider", Binaries: []string{"aider"}, GitHubRepo: "Aider-AI/aider"},
-	{Name: "grok", Binaries: []string{"grok"}},
-	{Name: "droid", Binaries: []string{"droid"}},
-	{Name: "kiro", Binaries: []string{"kiro-cli", "kiro"}},
-	{Name: "kimi", Binaries: []string{"kimi"}},
-	{Name: "hermes", Binaries: []string{"hermes"}},
-	{Name: "openharness", Binaries: []string{"openharness"}},
-	{Name: "qoder", Binaries: []string{"qoder"}},
-	{Name: "mastracode", Binaries: []string{"mastracode"}},
+	{Name: "agy", Binaries: []string{"agy"}, AutoDiscover: true},
+	{Name: "claude", Binaries: []string{"claude"}, AutoDiscover: true},
+	{Name: "codex", Binaries: []string{"codex"}, AutoDiscover: true, GitHubRepo: "openai/codex"},
+	{Name: "opencode", Binaries: []string{"opencode"}, AutoDiscover: true, GitHubRepo: "anomalyco/opencode"},
+	{Name: "omp", Binaries: []string{"omp"}, AutoDiscover: true, GitHubRepo: "can1357/oh-my-pi", NPM: "@oh-my-pi/pi-coding-agent"},
+	{Name: "pi", Binaries: []string{"pi"}, AutoDiscover: true, NPM: "@mariozechner/pi-coding-agent"},
+	{Name: "cursor", Binaries: []string{"cursor-agent"}, AutoDiscover: true},
+	{Name: "gemini", Binaries: []string{"gemini"}, AutoDiscover: true, NPM: "@google/gemini-cli"},
+	{Name: "amp", Binaries: []string{"amp"}, AutoDiscover: true, NPM: "@sourcegraph/amp"},
+	{Name: "openclaw", Binaries: []string{"openclaw"}, AutoDiscover: false, NPM: "openclaw"},
 }
 
 var discoverableByName = func() map[string]HarnessCatalogEntry {
@@ -356,14 +345,17 @@ HAS_TIMEOUT=0
 if command -v timeout >/dev/null 2>&1; then HAS_TIMEOUT=1; fi
 run_v() {
   if [ "$HAS_TIMEOUT" = "1" ]; then
-    timeout 3 "$1" --version 2>/dev/null || timeout 3 "$1" --version 2>&1 || true
+    timeout 3 "$1" --version 2>/dev/null
   else
-    "$1" --version 2>/dev/null || "$1" --version 2>&1 || true
+    "$1" --version 2>/dev/null
   fi
 }
 probe_ver() {
   b="$1"
-  out=$(run_v "$b" | grep -v 'setlocale' | head -n 5 || true)
+  out=""
+  if raw=$(run_v "$b"); then
+    out=$(printf '%s\n' "$raw" | grep -v 'setlocale' | head -n 5 || true)
+  fi
   line=$(printf '%s\n' "$out" | grep -E '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
   if [ -z "$line" ]; then
     rp=$(readlink -f "$b" 2>/dev/null || readlink "$b" 2>/dev/null || true)
@@ -494,10 +486,10 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 						list = append(list, h)
 					}
 				}
-				// Discover all other known coding-agent harnesses installed on the host
+				// Also discover primary coding-agent harnesses already installed on the host
 				// (without reporting unconfigured ones as missing).
 				for _, entry := range DiscoverableHarnesses {
-					if !seen[entry.Name] {
+					if entry.AutoDiscover && !seen[entry.Name] {
 						seen[entry.Name] = true
 						list = append(list, entry.Name)
 					}
@@ -585,7 +577,7 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 				continue
 			}
 			st := "installed"
-			if lat != "" {
+			if lat != "" && info[1] != "" {
 				if CompareSemver(info[1], lat) < 0 {
 					st = "outdated"
 					tr.OutdatedCount++
