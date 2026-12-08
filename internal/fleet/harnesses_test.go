@@ -114,3 +114,120 @@ func TestDiscoverableHarnessesRegistry(t *testing.T) {
 		t.Fatal("openclaw should not be auto-discovered unless explicitly configured")
 	}
 }
+
+func TestDetectInstallMethodAndUpgradeScripts(t *testing.T) {
+	home := "/home/dev"
+	cases := []struct {
+		name      string
+		harness   string
+		bin       string
+		real      string
+		wantMeth  string
+		wantMeta  string
+		wantUpd   bool
+	}{
+		{
+			name:     "local dev sandbox symlink stays read-only",
+			harness:  "openclaw",
+			bin:      "/home/dev/.local/bin/openclaw",
+			real:     "/home/dev/Workspace/sandbox/node_modules/openclaw/openclaw.mjs",
+			wantMeth: "local-dev",
+			wantUpd:  false,
+		},
+		{
+			name:     "mise node shim resolves mise-npm before nix store",
+			harness:  "openclaw",
+			bin:      "/home/dev/.local/share/mise/shims/openclaw",
+			real:     "/home/dev/.local/share/mise/installs/node/22.19.0/bin/openclaw",
+			wantMeth: "mise-npm",
+			wantMeta: "/home/dev/.local/share/mise/installs/node/22.19.0/bin",
+			wantUpd:  true,
+		},
+		{
+			name:     "mise shim fallback when real points to nix mise binary",
+			harness:  "openclaw",
+			bin:      "/home/dev/.local/share/mise/shims/openclaw",
+			real:     "/nix/store/abc123-mise/bin/mise",
+			wantMeth: "mise-npm",
+			wantUpd:  true,
+		},
+		{
+			name:     "nix store package stays read-only",
+			harness:  "claude",
+			bin:      "/run/current-system/sw/bin/claude",
+			real:     "/nix/store/xyz-claude-code/bin/claude",
+			wantMeth: "nix",
+			wantUpd:  false,
+		},
+		{
+			name:     "homebrew cellar uses brew formula",
+			harness:  "gemini",
+			bin:      "/opt/homebrew/bin/gemini",
+			real:     "/opt/homebrew/Cellar/gemini-cli/0.72.0/bin/gemini",
+			wantMeth: "brew",
+			wantMeta: "gemini-cli",
+			wantUpd:  true,
+		},
+		{
+			name:     "bun global install",
+			harness:  "pi",
+			bin:      "/home/dev/.bun/bin/pi",
+			real:     "/home/dev/.bun/install/global/node_modules/@mariozechner/pi-coding-agent/cli.js",
+			wantMeth: "bun",
+			wantUpd:  true,
+		},
+		{
+			name:     "npm prefix global install",
+			harness:  "gemini",
+			bin:      "/home/dev/.npm-global/bin/gemini",
+			real:     "/home/dev/.npm-global/lib/node_modules/@google/gemini-cli/dist/index.js",
+			wantMeth: "npm",
+			wantMeta: "/home/dev/.npm-global",
+			wantUpd:  true,
+		},
+		{
+			name:     "standalone omp uses self updater",
+			harness:  "omp",
+			bin:      "/home/dev/.local/bin/omp",
+			real:     "/home/dev/.local/bin/omp",
+			wantMeth: "self",
+			wantUpd:  true,
+		},
+		{
+			name:     "versioned cursor-agent uses self updater",
+			harness:  "cursor",
+			bin:      "/home/dev/.local/bin/cursor-agent",
+			real:     "/home/dev/.local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent",
+			wantMeth: "self",
+			wantUpd:  true,
+		},
+		{
+			name:     "opencode uses official installer",
+			harness:  "opencode",
+			bin:      "/home/dev/.local/bin/opencode",
+			real:     "/home/dev/.opencode/bin/opencode",
+			wantMeth: "installer",
+			wantUpd:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := detectInstallMethod(tc.harness, tc.bin, tc.real, home)
+			if got.Method != tc.wantMeth || got.Meta != tc.wantMeta || got.CanUpdate != tc.wantUpd {
+				t.Fatalf("detectInstallMethod(%s) = %+v, want method=%q meta=%q canUpdate=%v",
+					tc.harness, got, tc.wantMeth, tc.wantMeta, tc.wantUpd)
+			}
+			if got.CanUpdate && got.Method != "installer" {
+				sc, err := buildInPlaceUpgradeScript(HarnessVersionStatus{
+					Harness:       tc.harness,
+					Binary:        tc.bin,
+					InstallMethod: got.Method,
+					installMeta:   got.Meta,
+				}, false)
+				if err != nil || sc == "" {
+					t.Fatalf("buildInPlaceUpgradeScript(%s/%s) failed: %v", tc.harness, got.Method, err)
+				}
+			}
+		})
+	}
+}

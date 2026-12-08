@@ -17,7 +17,6 @@ import (
 
 	"github.com/bowd/livery/internal/launcher"
 	"github.com/bowd/livery/internal/model"
-	"github.com/bowd/livery/internal/remote"
 )
 
 var semverExtractRe = regexp.MustCompile(`(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`)
@@ -292,12 +291,15 @@ func fetchLatestHarnessVersionsFor(ctx context.Context, keys []string) map[strin
 }
 
 type HarnessVersionStatus struct {
-	Harness   string `json:"harness"`
-	Binary    string `json:"binary,omitempty"`
-	Installed string `json:"installed,omitempty"`
-	Latest    string `json:"latest,omitempty"`
-	Status    string `json:"status"` // "up_to_date" | "outdated" | "missing" | "installed"
-	CanUpdate bool   `json:"can_update"`
+	Harness       string `json:"harness"`
+	Binary        string `json:"binary,omitempty"`
+	RealPath      string `json:"real_path,omitempty"`
+	InstallMethod string `json:"install_method,omitempty"` // "installer" | "self" | "brew" | "mise-npm" | "bun" | "pnpm" | "npm" | "uv" | "nix" | "local-dev" | "unknown"
+	Installed     string `json:"installed,omitempty"`
+	Latest        string `json:"latest,omitempty"`
+	Status        string `json:"status"` // "up_to_date" | "outdated" | "missing" | "installed"
+	CanUpdate     bool   `json:"can_update"`
+	installMeta   string
 }
 
 type TargetHarnessReport struct {
@@ -326,7 +328,13 @@ type FleetHarnessReport struct {
 	ScheduledCount     int                   `json:"scheduled_restarts_count"`
 }
 
-func probeHarnessesOnTarget(t *model.Target, harnesses []string) (bool, map[string][2]string, string) {
+type probedHarnessBin struct {
+	bin  string
+	real string
+	ver  string
+}
+
+func probeHarnessesOnTarget(t *model.Target, harnesses []string) (bool, string, map[string]probedHarnessBin, string) {
 	var checks []string
 	for _, h := range harnesses {
 		bins := candidateBinariesForHarness(h)
@@ -335,14 +343,31 @@ func probeHarnessesOnTarget(t *model.Target, harnesses []string) (bool, map[stri
 			qbins = append(qbins, fmt.Sprintf("%q", b))
 		}
 		checks = append(checks, fmt.Sprintf(
-			`if B=$(find_any %s); then V=$(probe_ver "$B"); printf 'BIN_%s=%%s\nVER_%s=%%s\n' "$B" "$V"; fi`,
-			strings.Join(qbins, " "), h, h,
+			`if B=$(find_any %s); then R=$(resolve_real "$B"); V=$(probe_ver "$B" "$R"); printf 'BIN_%s=%%s\nREAL_%s=%%s\nVER_%s=%%s\n' "$B" "$R" "$V"; fi`,
+			strings.Join(qbins, " "), h, h, h,
 		))
 	}
 	script := `set -eu
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.claude/local:$HOME/.codex/packages/standalone/current/bin:$HOME/.amp/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.local/share/pnpm:$HOME/Library/pnpm:$HOME/.local/share/mise/shims:$HOME/.nix-profile/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+printf 'HOME=%s\n' "$HOME"
 HAS_TIMEOUT=0
 if command -v timeout >/dev/null 2>&1; then HAS_TIMEOUT=1; fi
+resolve_real() {
+  b="$1"
+  case "$b" in
+    */mise/shims/*)
+      bn=$(basename "$b")
+      if command -v mise >/dev/null 2>&1; then
+        mw=$(mise which "$bn" 2>/dev/null || true)
+        if [ -n "$mw" ] && [ -e "$mw" ]; then
+          printf '%s' "$mw"
+          return 0
+        fi
+      fi
+      ;;
+  esac
+  readlink -f "$b" 2>/dev/null || readlink "$b" 2>/dev/null || printf '%s' "$b"
+}
 run_v() {
   if [ "$HAS_TIMEOUT" = "1" ]; then
     timeout 3 "$1" --version 2>/dev/null
@@ -352,13 +377,13 @@ run_v() {
 }
 probe_ver() {
   b="$1"
+  rp="${2:-}"
   out=""
   if raw=$(run_v "$b"); then
     out=$(printf '%s\n' "$raw" | grep -v 'setlocale' | head -n 5 || true)
   fi
   line=$(printf '%s\n' "$out" | grep -E '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
-  if [ -z "$line" ]; then
-    rp=$(readlink -f "$b" 2>/dev/null || readlink "$b" 2>/dev/null || true)
+  if [ -z "$line" ] && [ -n "$rp" ]; then
     case "$rp" in
       *[0-9].[0-9]*) line="$rp" ;;
     esac
@@ -425,7 +450,7 @@ find_any() {
 		if len(kept) > 0 {
 			msg = strings.Join(kept, "; ")
 		}
-		return false, nil, msg
+		return false, "", nil, msg
 	}
 	kv := map[string]string{}
 	for _, ln := range strings.Split(stdout.String(), "\n") {
@@ -433,13 +458,17 @@ find_any() {
 			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	found := map[string][2]string{}
+	found := map[string]probedHarnessBin{}
 	for _, h := range harnesses {
 		if b := kv["BIN_"+h]; b != "" {
-			found[h] = [2]string{b, ExtractSemver(kv["VER_"+h])}
+			found[h] = probedHarnessBin{
+				bin:  b,
+				real: kv["REAL_"+h],
+				ver:  ExtractSemver(kv["VER_"+h]),
+			}
 		}
 	}
-	return true, found, ""
+	return true, kv["HOME"], found, ""
 }
 
 // CheckFleetHarnesses probes upstream latest versions and all targets in parallel.
@@ -460,8 +489,9 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 	type rawProbe struct {
 		required  map[string]bool
 		list      []string
+		home      string
 		reachable bool
-		found     map[string][2]string
+		found     map[string]probedHarnessBin
 		errStr    string
 	}
 	raws := make([]rawProbe, len(targets))
@@ -496,8 +526,8 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 				}
 				sort.Strings(list)
 			}
-			reach, found, errStr := probeHarnessesOnTarget(tgt, list)
-			raws[idx] = rawProbe{required: req, list: list, reachable: reach, found: found, errStr: errStr}
+			reach, homeDir, found, errStr := probeHarnessesOnTarget(tgt, list)
+			raws[idx] = rawProbe{required: req, list: list, home: homeDir, reachable: reach, found: found, errStr: errStr}
 		}(i, t)
 	}
 
@@ -558,30 +588,36 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 		rep.ReachableTargets++
 		for _, h := range rp.list {
 			lat := latest[h]
-			canUpd := launcher.CanInstallHarness(h)
 			info, ok := rp.found[h]
 			if !ok {
 				if !rp.required[h] {
 					continue
 				}
+				canInst := launcher.CanInstallHarness(h)
 				tr.MissingCount++
-				if canUpd {
+				if canInst {
 					tr.UpdatableCount++
 				}
+				method := ""
+				if canInst {
+					method = "installer"
+				}
 				tr.Harnesses = append(tr.Harnesses, HarnessVersionStatus{
-					Harness:   h,
-					Latest:    lat,
-					Status:    "missing",
-					CanUpdate: canUpd,
+					Harness:       h,
+					InstallMethod: method,
+					Latest:        lat,
+					Status:        "missing",
+					CanUpdate:     canInst,
 				})
 				continue
 			}
+			det := detectInstallMethod(h, info.bin, info.real, rp.home)
 			st := "installed"
-			if lat != "" && info[1] != "" {
-				if CompareSemver(info[1], lat) < 0 {
+			if lat != "" && info.ver != "" {
+				if CompareSemver(info.ver, lat) < 0 {
 					st = "outdated"
 					tr.OutdatedCount++
-					if canUpd {
+					if det.CanUpdate {
 						tr.UpdatableCount++
 					}
 				} else {
@@ -589,12 +625,15 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 				}
 			}
 			tr.Harnesses = append(tr.Harnesses, HarnessVersionStatus{
-				Harness:   h,
-				Binary:    info[0],
-				Installed: info[1],
-				Latest:    lat,
-				Status:    st,
-				CanUpdate: canUpd,
+				Harness:       h,
+				Binary:        info.bin,
+				RealPath:      info.real,
+				InstallMethod: det.Method,
+				Installed:     info.ver,
+				Latest:        lat,
+				Status:        st,
+				CanUpdate:     det.CanUpdate,
+				installMeta:   det.Meta,
 			})
 		}
 		rep.TotalOutdated += tr.OutdatedCount
@@ -644,10 +683,8 @@ func UpdateFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHar
 	}
 
 	type job struct {
-		target  *model.Target
-		harness string
-		fromVer string
-		wasMiss bool
+		target *model.Target
+		status HarnessVersionStatus
 	}
 	var jobs []job
 	for _, tr := range before.Targets {
@@ -664,10 +701,8 @@ func UpdateFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHar
 			}
 			if force || hs.Status == "outdated" || hs.Status == "missing" {
 				jobs = append(jobs, job{
-					target:  t,
-					harness: hs.Harness,
-					fromVer: hs.Installed,
-					wasMiss: hs.Status == "missing",
+					target: t,
+					status: hs,
 				})
 			}
 		}
@@ -682,26 +717,26 @@ func UpdateFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHar
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			res, err := remote.InstallHarness(j.target, j.harness, !j.wasMiss || force)
+			res, err := upgradeHarnessOnTarget(j.target, j.status, force)
 			if err != nil {
 				actions[idx] = HarnessUpdateAction{
 					Target:  j.target.ID,
-					Harness: j.harness,
+					Harness: j.status.Harness,
 					Action:  "failed",
-					From:    j.fromVer,
+					From:    j.status.Installed,
 					Error:   err.Error(),
 				}
 				return
 			}
 			act := "updated"
-			if j.wasMiss {
+			if j.status.Status == "missing" {
 				act = "installed"
 			}
 			actions[idx] = HarnessUpdateAction{
 				Target:  j.target.ID,
-				Harness: j.harness,
+				Harness: j.status.Harness,
 				Action:  act,
-				From:    j.fromVer,
+				From:    j.status.Installed,
 				To:      ExtractSemver(res.Version),
 				Binary:  res.Bin,
 			}

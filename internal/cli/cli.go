@@ -1261,8 +1261,8 @@ func cmdUpdate(args []string) int {
 			continue
 		}
 		h := launcher.NormalizeHarnessName(raw)
-		if !launcher.CanInstallHarness(h) {
-			fmt.Fprintf(os.Stderr, "liv update harnesses: unsupported harness %q (supported: agy, claude, codex, opencode, openclaw, all)\n", raw)
+		if !fleet.IsKnownHarness(h) {
+			fmt.Fprintf(os.Stderr, "liv update harnesses: unsupported harness %q (supported: agy, claude, codex, opencode, omp, pi, cursor, gemini, amp, openclaw, all)\n", raw)
 			return 2
 		}
 		explicitHarnesses = append(explicitHarnesses, h)
@@ -1490,19 +1490,23 @@ func printHarnessesReport(rep fleet.FleetHarnessReport) {
 		}
 		fmt.Printf("== %s (%s)\n", tr.Target, tr.SSH)
 		for _, hs := range tr.Harnesses {
+			methNote := ""
+			if hs.InstallMethod != "" && hs.InstallMethod != "installer" {
+				methNote = " (" + hs.InstallMethod + ")"
+			}
 			switch hs.Status {
 			case "outdated":
 				extNote := ""
 				if !hs.CanUpdate {
-					extNote = " [external]"
+					extNote = " [read-only]"
 				}
-				fmt.Printf("  ↑ %-12s %-18s -> %s available%s\n", hs.Harness, hs.Installed, hs.Latest, extNote)
+				fmt.Printf("  ↑ %-12s %-18s -> %s available%s%s\n", hs.Harness, hs.Installed, hs.Latest, methNote, extNote)
 			case "up_to_date":
-				fmt.Printf("  ✓ %-12s %-18s (latest %s)\n", hs.Harness, hs.Installed, hs.Latest)
+				fmt.Printf("  ✓ %-12s %-18s (latest %s)%s\n", hs.Harness, hs.Installed, hs.Latest, methNote)
 			case "missing":
 				fmt.Printf("  ✗ %-12s %-18s (latest %s)\n", hs.Harness, "missing", hs.Latest)
 			default:
-				fmt.Printf("  • %-12s %s\n", hs.Harness, hs.Installed)
+				fmt.Printf("  • %-12s %s%s\n", hs.Harness, hs.Installed, methNote)
 			}
 		}
 	}

@@ -534,11 +534,12 @@ export default class LiveryHarnesses extends View {
                     : isDetectedOnly
                       ? t.muted
                       : okColor;
+              const methodLabel = hs.install_method ? ` (${hs.install_method})` : "";
               const chipTip = needsAct
                 ? canUpd
-                  ? `Click to ${hs.status === "missing" ? "install" : "update"} ${meta.label} on ${tr.target}`
-                  : `${meta.label} ${hs.latest} available — managed outside Livery (${hs.binary || "update externally"})`
-                : hs.binary || meta.label;
+                  ? `Click to ${hs.status === "missing" ? "install" : "update"} ${meta.label} on ${tr.target}${methodLabel}`
+                  : `${meta.label} ${hs.latest} available — read-only${methodLabel} (${hs.binary || "update externally"})`
+                : `${hs.binary || meta.label}${methodLabel}`;
 
               return h_flex()
                 .id(`chip-${tr.target}-${hs.harness}`)
