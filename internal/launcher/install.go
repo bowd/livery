@@ -24,7 +24,7 @@ type HarnessInstallResult struct {
 
 func NormalizeHarnessName(name string) string {
 	h := strings.ToLower(strings.TrimSpace(name))
-	if h == "antigravity" {
+	if h == "antigravity" || h == "antigravity-cli" {
 		return "agy"
 	}
 	return h

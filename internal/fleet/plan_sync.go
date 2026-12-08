@@ -727,7 +727,8 @@ func SyncTargetWithOptions(repo *model.Repo, tp *TargetPlan, commit string, forc
 	return updateLockForTarget(repo, tp, commit, time.Now().UTC().Format(time.RFC3339))
 }
 
-// TargetHarnesses returns the sorted unique list of harnesses used by a target's providers and resolved launchers.
+// TargetHarnesses returns the sorted unique list of installable harnesses configured for a target
+// via providers, skillshare targets / env-overrides, resolved launchers, and persistent agents.
 func TargetHarnesses(repo *model.Repo, t *model.Target) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -741,12 +742,26 @@ func TargetHarnesses(repo *model.Repo, t *model.Target) []string {
 	for _, p := range t.Providers {
 		add(p)
 	}
-	if pids, err := repo.ExpandProfiles(t.Profiles); err == nil {
-		if lids, err := repo.ResolveLaunchers(t, pids); err == nil {
-			for _, lid := range lids {
-				if sp := repo.Launchers[lid]; sp != nil {
-					add(sp.Harness)
+	for _, st := range t.EffectiveSkillshareTargets() {
+		add(st)
+	}
+	if repo != nil {
+		ov := skillshare.LoadEnvOverride(repo.Root, t)
+		for tn := range ov.Targets {
+			add(tn)
+		}
+		if pids, err := repo.ExpandProfiles(t.Profiles); err == nil {
+			if lids, err := repo.ResolveLaunchers(t, pids); err == nil {
+				for _, lid := range lids {
+					if sp := repo.Launchers[lid]; sp != nil {
+						add(sp.Harness)
+					}
 				}
+			}
+		}
+		for _, ag := range repo.Agents {
+			if ag != nil && (ag.Target == "" || ag.Target == t.ID) {
+				add(ag.Harness)
 			}
 		}
 	}

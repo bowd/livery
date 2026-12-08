@@ -1,6 +1,49 @@
 package fleet
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/bowd/livery/internal/model"
+)
+
+func TestTargetHarnessesIncludesEnvOverridesAndAgents(t *testing.T) {
+	root := t.TempDir()
+	inv := `
+[[target]]
+id = "dev@linux"
+ssh = "dev@linux"
+providers = ["claude", "codex"]
+profiles = ["base"]
+`
+	if err := os.WriteFile(filepath.Join(root, "inventory.toml"), []byte(inv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "profiles", "base.toml"), []byte("description = \"base\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "env-overrides"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ov := "mode: merge\ntargets:\n  antigravity-cli: {}\n  claude: {}\n  codex: {}\n  opencode: {}\n  pi: {}\n"
+	if err := os.WriteFile(filepath.Join(root, "env-overrides", "dev@linux.yaml"), []byte(ov), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := model.LoadRepo(root)
+	if err != nil {
+		t.Fatalf("LoadRepo: %v", err)
+	}
+	got := TargetHarnesses(repo, repo.Targets[0])
+	want := []string{"agy", "claude", "codex", "opencode"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("TargetHarnesses = %v, want %v", got, want)
+	}
+}
 
 func TestExtractAndCompareSemver(t *testing.T) {
 	cases := []struct {

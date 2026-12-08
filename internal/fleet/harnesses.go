@@ -294,23 +294,47 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 	results := make([]TargetHarnessReport, len(targets))
 	var probeWG sync.WaitGroup
 	type rawProbe struct {
+		required  map[string]bool
 		list      []string
 		reachable bool
 		found     map[string][2]string
 		errStr    string
 	}
 	raws := make([]rawProbe, len(targets))
+	autoDetectHarnesses := []string{"agy", "claude", "codex", "opencode"}
 
 	for i, t := range targets {
 		probeWG.Add(1)
 		go func(idx int, tgt *model.Target) {
 			defer probeWG.Done()
-			list := explicitHarnesses
-			if len(list) == 0 {
-				list = TargetHarnesses(repo, tgt)
+			req := map[string]bool{}
+			var list []string
+			if len(explicitHarnesses) > 0 {
+				list = append(list, explicitHarnesses...)
+				for _, h := range explicitHarnesses {
+					req[h] = true
+				}
+			} else {
+				seen := map[string]bool{}
+				for _, h := range TargetHarnesses(repo, tgt) {
+					req[h] = true
+					if !seen[h] {
+						seen[h] = true
+						list = append(list, h)
+					}
+				}
+				// Also detect other known harnesses if already installed on the host
+				// (without reporting unconfigured ones as missing).
+				for _, h := range autoDetectHarnesses {
+					if !seen[h] {
+						seen[h] = true
+						list = append(list, h)
+					}
+				}
+				sort.Strings(list)
 			}
 			reach, found, errStr := probeHarnessesOnTarget(tgt, list)
-			raws[idx] = rawProbe{list: list, reachable: reach, found: found, errStr: errStr}
+			raws[idx] = rawProbe{required: req, list: list, reachable: reach, found: found, errStr: errStr}
 		}(i, t)
 	}
 
@@ -343,6 +367,9 @@ func CheckFleetHarnesses(repo *model.Repo, targets []*model.Target, explicitHarn
 			lat := latest[h]
 			info, ok := rp.found[h]
 			if !ok {
+				if !rp.required[h] {
+					continue
+				}
 				tr.MissingCount++
 				tr.Harnesses = append(tr.Harnesses, HarnessVersionStatus{
 					Harness: h,
