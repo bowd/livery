@@ -3,7 +3,7 @@
   "title": "Fleet Harnesses",
   "focusable": true,
   "overlay": {
-    "kind": "window",
+    "kind": "dialog",
     "width": 540,
     "height": 580,
     "frame": "none"

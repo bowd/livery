@@ -3,7 +3,7 @@
 //
 // Mount modes:
 //   1. Docked sidebar bar (`props: { dock: true }`) right above `sidebar-footer`
-//   2. Floating persistent window (`mod.open:livery-harnesses` / `Cmd+Shift+U` / clicking docked bar)
+//   2. Centered dialog overlay (`mod.open:livery-harnesses` / `Cmd+Shift+U` / clicking docked bar)
 //   3. Right-side `panel-body` stack child or split pane
 
 import { View, div, image, svg } from "gpui-kit";
@@ -167,7 +167,7 @@ async function cancelAgentRestart(addrOrAll) {
 function openFleetWindow(initialTab = null) {
   openOverlay({
     mod: "livery-harnesses",
-    kind: "window",
+    kind: "dialog",
     key: "livery-harnesses",
     width: 560,
     height: 600,
