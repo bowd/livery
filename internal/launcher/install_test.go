@@ -29,6 +29,9 @@ func TestHarnessInstallerPresentAndShimSkip(t *testing.T) {
 		if h == "codex" && (!strings.Contains(sc, "codex-package-") || !strings.Contains(sc, "standalone/current")) {
 			t.Fatalf("expected codex installer to use full codex-package standalone bundle")
 		}
+		if h == "opencode" && (!strings.Contains(sc, "https://opencode.ai/v2/install") || strings.Contains(sc, `https://opencode.ai/install"`)) {
+			t.Fatalf("expected opencode installer to use https://opencode.ai/v2/install (not v1-frozen opencode.ai/install)")
+		}
 	}
 
 	// Verify InstallHarnessLocal detects an already-installed real binary without network calls,

@@ -220,11 +220,13 @@ FINAL_BIN="$INSTALL_DIR/codex"
 	case "opencode":
 		body = `
 command -v bash >/dev/null 2>&1 || { echo "bash is required to run official OpenCode installer" >&2; exit 1; }
-echo "[livery] Installing OpenCode via https://opencode.ai/install..." >&2
-fetch_stdout "https://opencode.ai/install" | bash -s -- --no-modify-path >&2
+echo "[livery] Installing OpenCode v2 via https://opencode.ai/v2/install..." >&2
+fetch_stdout "https://opencode.ai/v2/install" | bash -s -- --no-modify-path >&2
 mkdir -p "$INSTALL_DIR"
-if [ ! -x "$INSTALL_DIR/opencode" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then
-  ln -sf "$HOME/.opencode/bin/opencode" "$INSTALL_DIR/opencode"
+if [ -x "$HOME/.opencode/bin/opencode" ] && [ "$INSTALL_DIR" != "$HOME/.opencode/bin" ]; then
+  if [ ! -e "$INSTALL_DIR/opencode" ] || [ -L "$INSTALL_DIR/opencode" ]; then
+    ln -sf "$HOME/.opencode/bin/opencode" "$INSTALL_DIR/opencode"
+  fi
 fi
 FINAL_BIN=$(find_existing "opencode" || echo "$INSTALL_DIR/opencode")
 `

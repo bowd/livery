@@ -142,9 +142,21 @@ func FetchLatestHarnessVersions(ctx context.Context) map[string]string {
 		ch <- res{"agy", ExtractSemver(doc.Version)}
 	}()
 
-	// 3. codex, 4. opencode, 5. skillshare
+	// 3. codex, 4. opencode (v2 API with GitHub fallback), 5. skillshare
 	go fetchGitHubLatest("codex", "openai/codex")
-	go fetchGitHubLatest("opencode", "anomalyco/opencode")
+	go func() {
+		raw := fetchText("https://opencode.ai/update/api/latest/cli/npm")
+		var doc struct {
+			Version string `json:"version"`
+		}
+		if json.Unmarshal([]byte(raw), &doc) == nil {
+			if v := ExtractSemver(doc.Version); v != "" {
+				ch <- res{"opencode", v}
+				return
+			}
+		}
+		fetchGitHubLatest("opencode", "anomalyco/opencode")
+	}()
 	go fetchGitHubLatest("skillshare", "runkids/skillshare")
 
 	out := map[string]string{}
